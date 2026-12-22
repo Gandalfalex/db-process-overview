@@ -3,10 +3,10 @@ package project
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -16,19 +16,33 @@ import (
 type Store struct {
 	dir string
 	set atomic.Pointer[Set]
-	sum [32]byte // fingerprint of the files behind set
+	mu  sync.Mutex // guards sum
+	sum [32]byte   // fingerprint of the files behind set
 	log *slog.Logger
+}
+
+// NewStoreOrEmpty is NewStore for a directory that may not hold a project
+// yet.
+func NewStoreOrEmpty(dir string, log *slog.Logger) (*Store, error) {
+	s, err := NewStore(dir, log)
+	if errors.Is(err, ErrNoFiles) {
+		s = &Store{dir: dir, log: log, sum: fingerprint(dir)}
+		s.set.Store(&Set{Root: &Folder{}})
+		return s, nil
+	}
+	return s, err
 }
 
 // NewStore loads dir; the first load must succeed.
 func NewStore(dir string, log *slog.Logger) (*Store, error) {
-	s := &Store{dir: dir, log: log}
+	// Fingerprint first: a change during the load then differs from it and
+	// is picked up by the next Watch tick.
+	s := &Store{dir: dir, log: log, sum: fingerprint(dir)}
 	set, err := LoadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	s.set.Store(set)
-	s.sum = fingerprint(dir)
 	return s, nil
 }
 
@@ -51,7 +65,15 @@ func (s *Store) Watch(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// Dir is the directory of the project files.
+func (s *Store) Dir() string { return s.dir }
+
+// Reload picks up a change now rather than at the next Watch tick.
+func (s *Store) Reload() { s.reloadIfChanged() }
+
 func (s *Store) reloadIfChanged() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	sum := fingerprint(s.dir)
 	if sum == s.sum {
 		return
@@ -66,16 +88,12 @@ func (s *Store) reloadIfChanged() {
 	s.log.Info("project files reloaded", "projects", len(set.Projects))
 }
 
-// fingerprint hashes the names, sizes and contents of the project files.
+// fingerprint hashes the paths and contents of the project files, in
+// subfolders too.
 // Contents rather than mtimes: a git-sync swap may keep mtimes.
 func fingerprint(dir string) [32]byte {
 	h := sha256.New()
-	var files []string
-	for _, pat := range []string{"*.yaml", "*.yml"} {
-		m, _ := filepath.Glob(filepath.Join(dir, pat))
-		files = append(files, m...)
-	}
-	sort.Strings(files)
+	files, _ := ProjectFiles(dir)
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {

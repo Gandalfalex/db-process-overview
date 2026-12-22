@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,9 +17,27 @@ import (
 	"runbook/internal/sqlsafe"
 )
 
-// Set is every project of a directory, sorted by name.
+// Set is every project of a directory tree, sorted by name.
 type Set struct {
 	Projects []*Project
+	Root     *Folder // the same projects by folder
+}
+
+// Folder is one directory of the projects tree: subfolders and the
+// projects whose files sit directly in it, each sorted by name.
+type Folder struct {
+	Name     string
+	Path     string // slash-separated from the projects directory; "" at the root
+	Folders  []*Folder
+	Projects []*Project
+}
+
+// Has reports whether p is in f or below it.
+func (f *Folder) Has(p *Project) bool {
+	if p == nil {
+		return false
+	}
+	return slices.Contains(f.Projects, p) || slices.ContainsFunc(f.Folders, func(sub *Folder) bool { return sub.Has(p) })
 }
 
 // Project finds a project by name.
@@ -31,19 +50,45 @@ func (s *Set) Project(name string) *Project {
 	return nil
 }
 
-// LoadDir reads and validates every *.yaml / *.yml file in dir. Any error
-// in any file fails the whole load, so a broken file never half-applies.
-func LoadDir(dir string) (*Set, error) {
+// ProjectFiles lists the *.yaml / *.yml files in dir and its subfolders.
+// Folders starting with "." are skipped: .git, and the ..data and
+// timestamped folders behind a Kubernetes ConfigMap volume, whose files
+// are already reachable through the top-level symlinks.
+func ProjectFiles(dir string) ([]string, error) {
 	var files []string
-	for _, pat := range []string{"*.yaml", "*.yml"} {
-		m, err := filepath.Glob(filepath.Join(dir, pat))
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
 		}
-		files = append(files, m...)
+		if d.IsDir() {
+			if path != dir && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if ext := filepath.Ext(path); ext == ".yaml" || ext == ".yml" {
+			files = append(files, path)
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return files, err
+}
+
+// ErrNoFiles is what LoadDir returns for a directory without projects.
+var ErrNoFiles = errors.New("no project files (*.yaml)")
+
+// LoadDir reads and validates every project file in dir and its
+// subfolders. Folders group projects in the UI; project names stay unique
+// across all of them, since they are the URLs. Any error in any file fails
+// the whole load, so a broken file never half-applies.
+func LoadDir(dir string) (*Set, error) {
+	files, err := ProjectFiles(dir)
+	if err != nil {
+		return nil, err
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no project files (*.yaml) in %s", dir)
+		return nil, fmt.Errorf("%w in %s", ErrNoFiles, dir)
 	}
 	set := &Set{}
 	var errs []error
@@ -57,13 +102,47 @@ func LoadDir(dir string) (*Set, error) {
 			errs = append(errs, fmt.Errorf("%s: project %q already defined in %s", f, p.Name, other.File))
 			continue
 		}
+		if rel, err := filepath.Rel(dir, filepath.Dir(f)); err == nil && rel != "." {
+			p.Group = strings.Split(filepath.ToSlash(rel), "/")
+		}
 		set.Projects = append(set.Projects, p)
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 	sort.Slice(set.Projects, func(i, j int) bool { return set.Projects[i].Name < set.Projects[j].Name })
+	set.Root = tree(set.Projects)
 	return set, nil
+}
+
+// tree sorts projects (already sorted by name) into folders.
+func tree(projects []*Project) *Folder {
+	root := &Folder{}
+	for _, p := range projects {
+		f := root
+		for _, name := range p.Group {
+			i := slices.IndexFunc(f.Folders, func(sub *Folder) bool { return sub.Name == name })
+			if i < 0 {
+				path := name
+				if f.Path != "" {
+					path = f.Path + "/" + name
+				}
+				f.Folders = append(f.Folders, &Folder{Name: name, Path: path})
+				i = len(f.Folders) - 1
+			}
+			f = f.Folders[i]
+		}
+		f.Projects = append(f.Projects, p)
+	}
+	var sortFolders func(f *Folder)
+	sortFolders = func(f *Folder) {
+		sort.Slice(f.Folders, func(i, j int) bool { return f.Folders[i].Name < f.Folders[j].Name })
+		for _, sub := range f.Folders {
+			sortFolders(sub)
+		}
+	}
+	sortFolders(root)
+	return root
 }
 
 // LoadFile reads and validates one project file. Unknown keys are errors,
@@ -73,6 +152,11 @@ func LoadFile(path string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Parse(path, b)
+}
+
+// Parse is LoadFile for content that is not (yet) in the file.
+func Parse(path string, b []byte) (*Project, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	p := &Project{File: path}
@@ -130,6 +214,9 @@ func (p *Project) validate(stem string) []error {
 		if ds.MaxRows < 0 || ds.MaxRows > MaxMaxRows {
 			bad("datasource %s: max_rows must be between 1 and %d", name, MaxMaxRows)
 		}
+		if ds.Cache != nil && *ds.Cache < 0 {
+			bad("datasource %s: negative cache", name)
+		}
 	}
 	if p.DefaultDatasource == "" && len(p.Datasources) == 1 {
 		p.DefaultDatasource = p.DatasourceNames()[0]
@@ -156,6 +243,31 @@ func (p *Project) validate(stem string) []error {
 			}
 		}
 	}
+
+	for _, pg := range p.Pages {
+		for _, e := range p.validatePage(pg) {
+			bad("page %s: %w", pg.ID, e)
+		}
+	}
+
+	// the main page runs these without any input
+	seen := map[string]bool{}
+	for _, id := range p.Dashboard {
+		q := p.Query(id)
+		switch {
+		case q == nil:
+			bad("dashboard: query %q does not exist", id)
+		case seen[id]:
+			bad("dashboard: query %s listed twice", id)
+		default:
+			for _, par := range q.Params {
+				if par.Required && par.Default == nil {
+					bad("dashboard: query %s needs %s, which has no default", id, par.Name)
+				}
+			}
+		}
+		seen[id] = true
+	}
 	return errs
 }
 
@@ -173,6 +285,12 @@ func (p *Project) validateQuery(q *Query) []error {
 		if _, ok := p.Datasources[q.Datasource]; !ok {
 			bad("datasource %q is not defined", q.Datasource)
 		}
+	}
+	if q.MaxRows < 0 || q.MaxRows > MaxMaxRows {
+		bad("max_rows must be between 1 and %d", MaxMaxRows)
+	}
+	if q.Cache != nil && *q.Cache < 0 {
+		bad("negative cache")
 	}
 
 	// SQL: exactly one read statement; a trailing ; is dropped because the
@@ -247,10 +365,52 @@ func (p *Project) validateLink(q *Query) error {
 			return fmt.Errorf("param is required: query %s has no single required param", target.ID)
 		}
 	}
-	if target.Param(l.Param) == nil {
+	par := target.Param(l.Param)
+	if par == nil {
 		return fmt.Errorf("query %s has no param %q", target.ID, l.Param)
 	}
+	l.Param = par.Name // the target's spelling: links put it in the URL as is
 	return nil
+}
+
+func (p *Project) validatePage(pg *Page) []error {
+	var errs []error
+	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if !idRE.MatchString(pg.ID) {
+		bad("id: use lower case letters, digits, - and _")
+	}
+	if pg.Title == "" {
+		pg.Title = pg.ID
+	}
+	if len(pg.Rows) == 0 {
+		bad("no rows")
+	}
+	seen := map[string]bool{}
+	for i, row := range pg.Rows {
+		if len(row) == 0 {
+			bad("row %d is empty", i+1)
+		}
+		for j := range row {
+			ref := &row[j]
+			switch {
+			case p.Query(ref.Query) == nil:
+				bad("row %d: query %q does not exist", i+1, ref.Query)
+			case seen[ref.Query]:
+				bad("row %d: query %s is on the page twice", i+1, ref.Query)
+			}
+			seen[ref.Query] = true
+			if ref.Width == 0 {
+				ref.Width = 1
+			}
+			if ref.Width < 1 || ref.Width > MaxRowWidth {
+				bad("row %d: %s: width must be between 1 and %d", i+1, ref.Query, MaxRowWidth)
+			}
+		}
+		if row.Columns() > MaxRowWidth {
+			bad("row %d: widths add up to %d, at most %d fit side by side", i+1, row.Columns(), MaxRowWidth)
+		}
+	}
+	return errs
 }
 
 // onlyParam is the param a link fills when it names none: the only param,
@@ -269,4 +429,39 @@ func (q *Query) onlyParam() string {
 		return req[0]
 	}
 	return ""
+}
+
+// MaxDraftSQL caps the size of an edited statement.
+const MaxDraftSQL = 20000
+
+// DraftQuery checks an edited statement for q and returns a copy of q that
+// runs it. The rules are those of the project file: one SELECT/WITH
+// statement, and every bind must be one of q's params. Params the draft no
+// longer uses are dropped from the copy. Nothing is saved.
+func (p *Project) DraftQuery(q *Query, sql string) (*Query, error) {
+	if len(sql) > MaxDraftSQL {
+		return nil, fmt.Errorf("sql is longer than %d characters", MaxDraftSQL)
+	}
+	stmts := sqlsafe.Split(strings.TrimSpace(sql), sqlsafe.Oracle)
+	switch {
+	case len(stmts) == 0:
+		return nil, errors.New("sql is empty")
+	case len(stmts) > 1:
+		return nil, fmt.Errorf("sql holds %d statements, only one is allowed", len(stmts))
+	}
+	if st := sqlsafe.Classify(stmts[0], sqlsafe.Oracle); st.Kind != sqlsafe.Read {
+		return nil, fmt.Errorf("only a single SELECT or WITH statement can run: %s", st.Reason)
+	}
+	binds := sqlsafe.Binds(stmts[0], sqlsafe.Oracle)
+	d := *q
+	d.SQL = stmts[0]
+	d.Params = nil
+	for _, b := range binds {
+		par := q.Param(b)
+		if par == nil {
+			return nil, fmt.Errorf("sql uses :%s, which is not a param of this query", strings.ToLower(b))
+		}
+		d.Params = append(d.Params, *par)
+	}
+	return &d, nil
 }

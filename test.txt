@@ -1,0 +1,15 @@
+1. Start tmux:            `tmux new -s upgrade`  (reconnect: `tmux attach -t upgrade`)
+2. Prepare:               `sudo bash ~/ubuntu-upgrade/1-prepare.sh`
+   Read apt's package list before you confirm it.
+3. Stop the cluster:      `sudo systemctl stop k3s`
+4. Upgrade:               `sudo env PATH=/usr/sbin:/usr/bin:/sbin:/bin do-release-upgrade`
+   - Changed config files: keep your current version (N)
+   - Remove obsolete packages: No
+   - Restart at the end: No
+   - If it wants to remove orangepi, linux-image, ssh, network-manager or
+     twingate packages: cancel
+5. Check:                 `sudo bash ~/ubuntu-upgrade/2-pre-reboot-check.sh`
+   Any FAIL: do not reboot.
+6. Log in from a second, new SSH session to prove access still works.
+7. Reboot:                `sync && sudo reboot`
+8. Verify:                `bash ~/ubuntu-upgrade/3-post-reboot-check.sh`

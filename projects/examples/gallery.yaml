@@ -1,0 +1,384 @@
+# One query per chart variant, on the demo data of the dev database
+# (make dev-db-up). Each returns several columns, so the "Table" under a
+# chart and the tooltips have more to show than the plotted ones. Reuses
+# the shop connection; copy a query into a real project as a starting point.
+project: gallery
+title: Chart gallery
+datasources:
+  prod: { dsn_env: SHOP_PROD_DSN, timeout: 30s }
+  test: { dsn_env: SHOP_TEST_DSN }
+default_datasource: prod
+
+dashboard: [open-orders, avg-lead-time, outcome-per-day, flow-per-hour]
+
+# Queries that belong together, in rows: a row's panels sit side by side.
+# A panel is a query id, or { query: id, width: n } to make it n times as
+# wide as the others in its row. Shared params are one field on the page;
+# a link to a query on the same page stays on the page.
+pages:
+  order:
+    title: One order
+    description: Pick an order in the list or the lanes; its header and steps fill in next to it.
+    rows:
+      - [order-header, { query: order-steps, width: 2 }]
+      - [recent-orders]
+      - [orders]
+  flow:
+    title: Flow overview
+    description: Volume, outcome and step times side by side, to see where it slows down.
+    rows:
+      - [open-orders, avg-lead-time, { query: outcome-per-day, width: 2 }]
+      - [flow-per-hour]
+      - [step-minutes, { query: step-heatmap, width: 2 }]
+      - [lead-times]
+  shapes:
+    title: Shares, flows and spreads
+    description: The newer chart types side by side.
+    rows:
+      - [last-state-share, { query: state-flow, width: 2 }]
+      - [step-spread, lead-time-distribution]
+      - [steps-per-day]
+
+queries:
+  # --- table: one row per order, linked to its steps
+  orders:
+    title: Orders (table)
+    description: One row per order with its last state; click an order to see its steps.
+    params:
+      days: { type: int, default: 1 }
+      status: { type: int, label: last status, options: ['100', '300', '500', '800', '900'] }
+    chart: table
+    link: { column: REF_ID, query: order-steps, param: order_id }
+    sql: |
+      WITH o AS (
+        SELECT ref_id,
+               MAX(next_state) KEEP (DENSE_RANK LAST ORDER BY timeean) AS state,
+               MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status,
+               MIN(timeean) AS started,
+               MAX(timeneu) AS last_change,
+               COUNT(*) AS steps
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+        GROUP BY ref_id
+      )
+      SELECT ref_id, state, status, started, last_change, steps,
+             ROUND((last_change - started) * 1440, 1) AS minutes
+      FROM o
+      WHERE (:status IS NULL OR status = :status)
+      ORDER BY started DESC
+
+  # --- kv: the header of one order
+  order-header:
+    title: Order header (kv)
+    params:
+      order_id: { type: string, required: true, pattern: '[0-9]+' }
+    chart: kv
+    sql: |
+      SELECT ref_id,
+             MAX(next_state) KEEP (DENSE_RANK LAST ORDER BY timeean) AS current_state,
+             MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS current_status,
+             MIN(timeean) AS started,
+             MAX(timeneu) AS last_change,
+             COUNT(*) AS steps,
+             ROUND((MAX(timeneu) - MIN(timeean)) * 1440, 1) AS total_minutes,
+             SUM(CASE WHEN status = 900 THEN 1 ELSE 0 END) AS errors
+      FROM transfer_prot
+      WHERE ref_id = :order_id
+      GROUP BY ref_id
+
+  # --- stat: one number; the other columns are in the API result
+  open-orders:
+    title: Open orders (stat)
+    description: Orders whose last step is neither finished nor failed.
+    params:
+      days: { type: int, default: 3 }
+    chart: stat
+    y: OPEN_ORDERS
+    sql: |
+      WITH o AS (
+        SELECT ref_id,
+               MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status,
+               MAX(timeneu) AS last_change
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+        GROUP BY ref_id
+      )
+      SELECT COUNT(*) AS open_orders,
+             ROUND(MAX(SYSDATE - last_change) * 24, 1) AS oldest_hours
+      FROM o
+      WHERE status NOT IN (800, 900)
+
+  avg-lead-time:
+    title: Average lead time in minutes (stat)
+    description: From the first to the last step of finished orders.
+    params:
+      days: { type: int, default: 1 }
+    chart: stat
+    y: AVG_MINUTES
+    sql: |
+      WITH o AS (
+        SELECT ref_id, (MAX(timeneu) - MIN(timeean)) * 1440 AS minutes,
+               MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+        GROUP BY ref_id
+      )
+      SELECT ROUND(AVG(minutes), 1) AS avg_minutes, ROUND(MAX(minutes), 1) AS max_minutes, COUNT(*) AS orders
+      FROM o
+      WHERE status = 800
+
+  # --- bar, several y: grouped bars per state
+  step-minutes:
+    title: Minutes per step (bar, three y columns)
+    params:
+      days: { type: int, default: 3 }
+    chart: bar
+    x: NEXT_STATE
+    y: [AVG_MIN, P90_MIN, MAX_MIN]
+    sql: |
+      SELECT next_state,
+             ROUND(AVG((timeneu - timeean) * 1440), 1) AS avg_min,
+             ROUND(PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY (timeneu - timeean) * 1440), 1) AS p90_min,
+             ROUND(MAX((timeneu - timeean) * 1440), 1) AS max_min,
+             COUNT(*) AS steps
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :days
+      GROUP BY next_state
+      ORDER BY avg_min DESC
+
+  # --- bar + color: stacked
+  outcome-per-day:
+    title: Orders per day by outcome (stacked bar)
+    params:
+      days: { type: int, default: 7 }
+    chart: bar
+    x: DAY
+    y: ORDERS
+    color: OUTCOME
+    sql: |
+      WITH o AS (
+        SELECT ref_id, MIN(timeean) AS started,
+               MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status
+        FROM transfer_prot
+        WHERE timeean >= TRUNC(SYSDATE) - :days
+        GROUP BY ref_id
+      ), d AS (
+        SELECT TO_CHAR(started, 'YYYY-MM-DD') AS day,
+               CASE status WHEN 800 THEN 'finished' WHEN 900 THEN 'failed' ELSE 'open' END AS outcome
+        FROM o
+      )
+      SELECT day, outcome, COUNT(*) AS orders
+      FROM d
+      GROUP BY day, outcome
+      ORDER BY day, outcome
+
+  # --- line, several y: one line per column on a time axis
+  flow-per-hour:
+    title: Started, finished and failed per hour (line, three y columns)
+    params:
+      hours: { type: int, default: 48 }
+    chart: line
+    x: HOUR
+    y: [STARTED, FINISHED, FAILED]
+    sql: |
+      SELECT TRUNC(timeean, 'HH24') AS hour,
+             COUNT(CASE WHEN status = 100 THEN 1 END) AS started,
+             COUNT(CASE WHEN status = 800 THEN 1 END) AS finished,
+             COUNT(CASE WHEN status = 900 THEN 1 END) AS failed
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :hours / 24
+      GROUP BY TRUNC(timeean, 'HH24')
+      ORDER BY hour
+
+  # --- line + color: one line per value of a column
+  step-minutes-per-hour:
+    title: Average step minutes per hour by state (line + color)
+    params:
+      hours: { type: int, default: 48 }
+    chart: line
+    x: HOUR
+    y: AVG_MIN
+    color: NEXT_STATE
+    sql: |
+      SELECT TRUNC(timeean, 'HH24') AS hour, next_state,
+             ROUND(AVG((timeneu - timeean) * 1440), 1) AS avg_min,
+             COUNT(*) AS steps
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :hours / 24
+      GROUP BY TRUNC(timeean, 'HH24'), next_state
+      ORDER BY hour, next_state
+
+  # --- timeline with x_end: each step from its start to its own end
+  order-steps:
+    title: Steps of one order (timeline with x_end)
+    params:
+      order_id: { type: string, required: true, pattern: '[0-9]+' }
+    chart: timeline
+    x: TIMEEAN
+    x_end: TIMENEU
+    y: NEXT_STATE
+    color: STATUS
+    sql: |
+      SELECT next_state, status, timeean, timeneu,
+             ROUND((timeneu - timeean) * 1440, 1) AS minutes
+      FROM transfer_prot
+      WHERE ref_id = :order_id
+      ORDER BY timeean
+
+  # --- timeline, a lane per order: overlaps and gaps across orders
+  recent-orders:
+    title: Orders started recently, one lane each (timeline)
+    description: Click a bar to see that order's steps.
+    params:
+      hours: { type: int, default: 3 }
+    chart: timeline
+    x: TIMEEAN
+    x_end: TIMENEU
+    y: REF_ID
+    color: NEXT_STATE
+    link: { column: REF_ID, query: order-steps }
+    sql: |
+      SELECT ref_id, next_state, status, timeean, timeneu
+      FROM transfer_prot
+      WHERE ref_id IN (SELECT ref_id FROM transfer_prot WHERE status = 100 AND timeean >= SYSDATE - :hours / 24)
+      ORDER BY ref_id, timeean
+
+  # --- scatter + color: one point per order
+  lead-times:
+    title: Lead time per order (scatter)
+    description: Outliers stand out; click a point for that order's steps.
+    params:
+      days: { type: int, default: 3 }
+    chart: scatter
+    x: STARTED
+    y: LEAD_MIN
+    color: OUTCOME
+    link: { column: REF_ID, query: order-steps }
+    sql: |
+      WITH o AS (
+        SELECT ref_id, MIN(timeean) AS started,
+               ROUND((MAX(timeneu) - MIN(timeean)) * 1440, 1) AS lead_min,
+               COUNT(*) AS steps,
+               MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+        GROUP BY ref_id
+      )
+      SELECT ref_id, started, lead_min, steps,
+             CASE status WHEN 800 THEN 'finished' WHEN 900 THEN 'failed' ELSE 'open' END AS outcome
+      FROM o
+      ORDER BY started
+
+  # --- heatmap: state x hour of day, shaded by average minutes
+  step-heatmap:
+    title: Average step minutes by state and hour of day (heatmap)
+    params:
+      days: { type: int, default: 7 }
+    chart: heatmap
+    x: HOUR
+    y: NEXT_STATE
+    value: AVG_MIN
+    sql: |
+      SELECT TO_CHAR(timeean, 'HH24') AS hour, next_state,
+             ROUND(AVG((timeneu - timeean) * 1440), 1) AS avg_min,
+             COUNT(*) AS steps
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :days
+      GROUP BY TO_CHAR(timeean, 'HH24'), next_state
+      ORDER BY next_state, hour
+
+  # --- pie: share per category, as a donut with the total in the middle
+  last-state-share:
+    title: Orders by last state (pie)
+    description: Where the orders of the last days ended up.
+    params:
+      days: { type: int, default: 3 }
+    chart: pie
+    x: STATE
+    y: ORDERS
+    sql: |
+      WITH o AS (
+        SELECT ref_id, MAX(next_state) KEEP (DENSE_RANK LAST ORDER BY timeean) AS state
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+        GROUP BY ref_id
+      )
+      SELECT state, COUNT(*) AS orders
+      FROM o
+      GROUP BY state
+      ORDER BY orders DESC
+
+  # --- sankey: how orders move from state to state
+  state-flow:
+    title: Flow between states (sankey)
+    description: Each band is a step from one state to the next, as wide as the orders taking it.
+    params:
+      days: { type: int, default: 3 }
+    chart: sankey
+    x: FROM_STATE
+    y: TO_STATE
+    value: ORDERS
+    sql: |
+      WITH s AS (
+        SELECT ref_id, next_state,
+               LAG(next_state) OVER (PARTITION BY ref_id ORDER BY timeean) AS prev_state
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - :days
+      )
+      SELECT NVL(prev_state, 'START') AS from_state, next_state AS to_state,
+             COUNT(DISTINCT ref_id) AS orders
+      FROM s
+      GROUP BY NVL(prev_state, 'START'), next_state
+      ORDER BY orders DESC
+
+  # --- boxplot: spread of a number per group, outliers as dots
+  step-spread:
+    title: Minutes per step, spread (boxplot)
+    description: Box from the 25th to the 75th percentile, line at the median; dots are outliers.
+    params:
+      days: { type: int, default: 3 }
+    chart: boxplot
+    x: NEXT_STATE
+    y: MINUTES
+    max_rows: 5000
+    sql: |
+      SELECT next_state, ROUND((timeneu - timeean) * 1440, 1) AS minutes, ref_id
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :days
+      ORDER BY CASE next_state WHEN 'RECEIVED' THEN 1 WHEN 'SENT' THEN 2 WHEN 'ACKED' THEN 3 WHEN 'FINISHED' THEN 4 ELSE 5 END
+
+  # --- histogram: how many orders took how long, stacked by outcome
+  lead-time-distribution:
+    title: Lead time distribution (histogram)
+    description: Orders per range of minutes from first to last step, by outcome.
+    params:
+      days: { type: int, default: 3 }
+    chart: histogram
+    x: MINUTES
+    color: OUTCOME
+    max_rows: 5000
+    sql: |
+      SELECT ref_id,
+             ROUND((MAX(timeneu) - MIN(timeean)) * 1440, 1) AS minutes,
+             CASE MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean)
+               WHEN 800 THEN 'finished' WHEN 900 THEN 'failed' ELSE 'open' END AS outcome
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - :days
+      GROUP BY ref_id
+
+  # --- calendar: one cell per day, for patterns over weeks and months
+  steps-per-day:
+    title: Steps per day (calendar)
+    description: Busy and quiet days at a glance; the demo data only covers the last three days.
+    params:
+      days: { type: int, default: 120 }
+    chart: calendar
+    x: DAY
+    value: STEPS
+    sql: |
+      SELECT TRUNC(timeean) AS day, COUNT(*) AS steps,
+             SUM(CASE WHEN status = 900 THEN 1 ELSE 0 END) AS errors
+      FROM transfer_prot
+      WHERE timeean >= TRUNC(SYSDATE) - :days
+      GROUP BY TRUNC(timeean)
+      ORDER BY day

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,9 @@ func TestLoadErrors(t *testing.T) {
 		{"unused param", strings.Replace(valid, "(:since IS NULL OR ts >= :since)", "1 = 1", 1), "since is not used"},
 		{"bad default", strings.Replace(valid, "default: 2", "default: two", 1), "default: must be a whole number"},
 		{"bad type", strings.Replace(valid, "type: date", "type: dat", 1), `unknown type "dat"`},
-		{"bad chart", strings.Replace(valid, "chart: timeline", "chart: pie", 1), `unknown chart "pie"`},
+		{"bad chart", strings.Replace(valid, "chart: timeline", "chart: donut", 1), `unknown chart "donut"`},
+		{"value on bar", strings.Replace(valid, "chart: timeline", "chart: bar\n    value: N", 1), "does not use value"},
+		{"color with two y", strings.Replace(valid, "chart: timeline", "chart: bar\n    color: S\n    y: [A, B]", 1), "with color takes one y column"},
 		{"x on table", strings.Replace(valid, "    link:", "    x: A\n    link:", 1), "does not use x"},
 		{"link to nowhere", strings.Replace(valid, "query: one", "query: two", 1), `query "two" does not exist`},
 		{"bad link param", strings.Replace(valid, "query: one }", "query: one, param: nope }", 1), `no param "nope"`},
@@ -171,6 +174,16 @@ func TestResolveChart(t *testing.T) {
 		{Query{Chart: ChartLine, X: "TS"}, Chart{Type: ChartTable}, true},
 		{Query{Chart: ChartTimeline, Color: "NOPE"}, Chart{Type: ChartTable}, true},
 		{Query{Chart: ChartKV}, Chart{Type: ChartKV}, false},
+		{Query{Chart: ChartBar, Color: "STATUS"}, Chart{Type: ChartBar, X: "CNT", Y: []string{"OTHER"}}, false},
+		{Query{Chart: ChartScatter, Color: "STATUS"}, Chart{Type: ChartScatter, X: "CNT", Y: []string{"OTHER"}}, false},
+		{Query{Chart: ChartHeatmap}, Chart{Type: ChartHeatmap, X: "STATUS", Y: []string{"CNT"}}, false},
+		{Query{Chart: ChartHeatmap, Value: "NOPE"}, Chart{Type: ChartTable}, true},
+		{Query{Chart: ChartPie}, Chart{Type: ChartPie, X: "STATUS", Y: []string{"CNT"}}, false},
+		{Query{Chart: ChartSankey}, Chart{Type: ChartSankey, X: "STATUS", Y: []string{"CNT"}}, false},
+		{Query{Chart: ChartBoxplot, X: "OTHER"}, Chart{Type: ChartBoxplot, X: "OTHER", Y: []string{"STATUS"}}, false},
+		{Query{Chart: ChartHistogram}, Chart{Type: ChartHistogram, X: "STATUS"}, false},
+		{Query{Chart: ChartCalendar}, Chart{Type: ChartCalendar, X: "STATUS"}, false},
+		{Query{Chart: ChartCalendar, X: "A"}, Chart{Type: ChartTable}, true},
 	}
 	for _, tt := range tests {
 		got, warn := tt.q.ResolveChart(cols)
@@ -178,6 +191,18 @@ func TestResolveChart(t *testing.T) {
 			strings.Join(got.Y, ",") != strings.Join(tt.want.Y, ",") {
 			t.Errorf("%+v: got %+v %q, want %+v", tt.q, got, warn, tt.want)
 		}
+	}
+	if c, _ := (&Query{Chart: ChartHeatmap}).ResolveChart(cols); c.Value != "OTHER" {
+		t.Errorf("heatmap value default: %+v", c)
+	}
+	if c, _ := (&Query{Chart: ChartCalendar}).ResolveChart(cols); c.Value != "CNT" {
+		t.Errorf("calendar value default: %+v", c)
+	}
+	if _, warn := (&Query{Chart: ChartSankey}).ResolveChart([]string{"A", "B"}); warn == "" {
+		t.Error("sankey with two columns should fall back")
+	}
+	if _, warn := (&Query{Chart: ChartHeatmap}).ResolveChart([]string{"A", "B"}); warn == "" {
+		t.Error("heatmap with two columns should fall back")
 	}
 	if _, warn := (&Query{Chart: ChartBar}).ResolveChart([]string{"ONLY"}); warn == "" {
 		t.Error("bar with one column should fall back")
@@ -200,5 +225,244 @@ func TestStoreKeepsLastGood(t *testing.T) {
 	s.reloadIfChanged()
 	if d := *s.Get().Project("demo").Query("list").Params[0].Default; d != "3" {
 		t.Fatalf("fixed file not loaded, default %s", d)
+	}
+}
+
+func TestDraftQuery(t *testing.T) {
+	set, err := LoadDir(write(t, "demo.yaml", valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := set.Project("demo")
+	one := p.Query("one")
+
+	d, err := p.DraftQuery(one, "SELECT ts, state FROM t WHERE ref_id = :order_id ORDER BY ts;")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Params) != 1 || d.Params[0].Name != "order_id" || strings.HasSuffix(d.SQL, ";") {
+		t.Errorf("draft: %+v", d)
+	}
+	if len(one.Params) != 2 || strings.Contains(one.SQL, "ORDER BY") {
+		t.Error("draft changed the saved query")
+	}
+	for sql, want := range map[string]string{
+		"":                                       "empty",
+		"DELETE FROM t":                          "single SELECT",
+		"SELECT 1 FROM dual; SELECT 2 FROM dual": "2 statements",
+		"SELECT * FROM t WHERE a = :other":       ":other, which is not a param",
+		"SELECT * FROM t FOR UPDATE":             "UPDATE",
+		strings.Repeat("x", MaxDraftSQL+1):       "longer than",
+	} {
+		if _, err := p.DraftQuery(one, sql); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%.40q: want %q, got %v", sql, want, err)
+		}
+	}
+}
+
+func TestLinkParamTakesTargetSpelling(t *testing.T) {
+	src := strings.Replace(valid, "link: { column: ref_id, query: one }", "link: { column: ref_id, query: one, param: ORDER_ID }", 1)
+	set, err := LoadDir(write(t, "demo.yaml", src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := set.Project("demo").Query("list").Link; l.Param != "order_id" {
+		t.Errorf("link param should take the target's spelling, got %q", l.Param)
+	}
+}
+
+func TestNumberRejectsNaNInf(t *testing.T) {
+	p := &Param{Name: "n", Type: TypeNumber}
+	for _, raw := range []string{"NaN", "Inf", "-inf", "+Infinity"} {
+		if _, err := p.Convert(raw); err == nil {
+			t.Errorf("%q accepted", raw)
+		}
+	}
+	if v, err := p.Convert("1.5"); err != nil || v != 1.5 {
+		t.Errorf("1.5: %v %v", v, err)
+	}
+}
+
+func TestLoadTree(t *testing.T) {
+	dir := t.TempDir()
+	put := func(rel, name string) {
+		path := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		os.WriteFile(path, []byte(strings.Replace(valid, "project: demo", "project: "+name, 1)), 0o644)
+	}
+	put("zeta.yaml", "zeta")
+	put("ops/transfers/shop.yaml", "shop")
+	put("ops/billing.yml", "billing")
+	put("crm/opal.yaml", "opal")
+	put(".git/x.yaml", "x")                 // hidden: skipped
+	put("ops/..2026_01_01/dup.yaml", "dup") // ConfigMap timestamp dir: skipped
+
+	set, err := LoadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range set.Projects {
+		names = append(names, p.Name)
+	}
+	if strings.Join(names, ",") != "billing,opal,shop,zeta" {
+		t.Errorf("projects: %v", names)
+	}
+	if g := set.Project("shop").Group; strings.Join(g, "/") != "ops/transfers" {
+		t.Errorf("group: %v", g)
+	}
+	r := set.Root
+	if len(r.Projects) != 1 || r.Projects[0].Name != "zeta" || len(r.Folders) != 2 ||
+		r.Folders[0].Name != "crm" || r.Folders[1].Name != "ops" {
+		t.Fatalf("root: %+v", r)
+	}
+	ops := r.Folders[1]
+	if len(ops.Projects) != 1 || ops.Projects[0].Name != "billing" || ops.Folders[0].Path != "ops/transfers" {
+		t.Errorf("ops: %+v", ops)
+	}
+	if !ops.Has(set.Project("shop")) || ops.Has(set.Project("opal")) || ops.Has(nil) {
+		t.Error("Has")
+	}
+
+	// same name in two folders: names are the URLs
+	put("crm/shop.yaml", "shop")
+	if _, err := LoadDir(dir); err == nil || !strings.Contains(err.Error(), `project "shop" already defined`) {
+		t.Errorf("duplicate across folders: %v", err)
+	}
+}
+
+func TestStoreSeesSubfolders(t *testing.T) {
+	dir := write(t, "demo.yaml", valid)
+	s, err := NewStore(dir, discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "team"), 0o755)
+	os.WriteFile(filepath.Join(dir, "team", "more.yaml"), []byte(strings.Replace(valid, "project: demo", "project: more", 1)), 0o644)
+	s.reloadIfChanged()
+	if s.Get().Project("more") == nil {
+		t.Fatal("new file in a subfolder not loaded")
+	}
+}
+
+func TestDashboard(t *testing.T) {
+	src := strings.Replace(valid, "queries:", "dashboard: [list]\nqueries:", 1)
+	set, err := LoadDir(write(t, "demo.yaml", src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qs := set.Project("demo").DashboardQueries(); len(qs) != 1 || qs[0].ID != "list" {
+		t.Errorf("dashboard: %v", qs)
+	}
+	for list, want := range map[string]string{
+		"[nope]":       `query "nope" does not exist`,
+		"[one]":        "needs order_id, which has no default",
+		"[list, list]": "listed twice",
+	} {
+		src := strings.Replace(valid, "queries:", "dashboard: "+list+"\nqueries:", 1)
+		if _, err := LoadDir(write(t, "demo.yaml", src)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q, got %v", list, want, err)
+		}
+	}
+}
+
+func TestLimits(t *testing.T) {
+	src := strings.Replace(valid, "{ dsn_env: DEMO_DSN }", "{ dsn_env: DEMO_DSN, max_rows: 1000, cache: 5m }", 1)
+	src = strings.Replace(src, "    chart: timeline\n", "    chart: timeline\n    max_rows: 20\n    cache: 0s\n", 1)
+	set, err := LoadDir(write(t, "demo.yaml", src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := set.Project("demo")
+	ds := p.Datasources["prod"]
+	if n, c := p.Query("list").Limits(ds); n != 1000 || c != 5*time.Minute {
+		t.Errorf("list: %d %v", n, c)
+	}
+	if n, c := p.Query("one").Limits(ds); n != 20 || c != 0 {
+		t.Errorf("one: %d %v", n, c)
+	}
+	set, _ = LoadDir(write(t, "demo.yaml", valid))
+	p = set.Project("demo")
+	if n, c := p.Query("list").Limits(p.Datasources["prod"]); n != 500 || c != DefaultCache {
+		t.Errorf("defaults: %d %v", n, c)
+	}
+	for from, want := range map[string]string{
+		"    chart: timeline\n": "    chart: timeline\n    max_rows: -1\n",
+		"{ dsn_env: DEMO_DSN }": "{ dsn_env: DEMO_DSN, cache: -1s }",
+	} {
+		if _, err := LoadDir(write(t, "demo.yaml", strings.Replace(valid, from, want, 1))); err == nil {
+			t.Errorf("%q accepted", want)
+		}
+	}
+}
+
+// The chart gallery is the reference for every chart variant; keep it
+// complete when a chart type or key is added.
+func TestGalleryCoversEveryChart(t *testing.T) {
+	set, err := LoadDir("../../projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := set.Project("gallery")
+	if g == nil || strings.Join(g.Group, "/") != "examples" {
+		t.Fatal("projects/examples/gallery.yaml missing")
+	}
+	have := map[string]bool{}
+	for _, q := range g.Queries {
+		have[q.Chart] = true
+		switch {
+		case q.Color != "" && (q.Chart == ChartBar || q.Chart == ChartLine):
+			have[q.Chart+"+color"] = true
+		case len(q.Y) > 1:
+			have[q.Chart+" several y"] = true
+		}
+		if q.XEnd != "" {
+			have["timeline x_end"] = true
+		}
+		if q.Link != nil && q.Chart != ChartTable {
+			have["link on a chart"] = true
+		}
+	}
+	want := append(slices.Clone(chartTypes), "bar+color", "line+color", "bar several y", "line several y", "timeline x_end", "link on a chart")
+	for _, w := range want {
+		if !have[w] {
+			t.Errorf("gallery has no %s example", w)
+		}
+	}
+}
+
+func TestPages(t *testing.T) {
+	page := func(rows string) string {
+		return strings.Replace(valid, "queries:", "pages:\n  inv:\n    title: Investigate\n    rows:\n"+rows+"queries:", 1)
+	}
+	set, err := LoadDir(write(t, "demo.yaml", page("      - [list, { query: one, width: 2 }]\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := set.Project("demo")
+	pg := p.Page("inv")
+	if pg == nil || pg.Title != "Investigate" || len(pg.Rows) != 1 {
+		t.Fatalf("page: %+v", pg)
+	}
+	if r := pg.Rows[0]; r[0].Query != "list" || r[0].Width != 1 || r[1].Width != 2 || r.Columns() != 3 {
+		t.Errorf("row: %+v", r)
+	}
+	if qs := pg.Queries(p); len(qs) != 2 || qs[1].ID != "one" {
+		t.Errorf("queries: %v", qs)
+	}
+	for rows, want := range map[string]string{
+		"      - [nope]\n":                                                `query "nope" does not exist`,
+		"      - [list]\n      - [list]\n":                                "list is on the page twice",
+		"      - []\n":                                                    "row 1 is empty",
+		"      - [{ query: one, width: 7 }]\n":                            "width must be between 1 and 6",
+		"      - [{ query: one, widht: 2 }]\n":                            "field widht not found",
+		"      - [{ query: one, width: 4 }, { query: list, width: 3 }]\n": "widths add up to 7",
+	} {
+		if _, err := LoadDir(write(t, "demo.yaml", page(rows))); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want %q, got %v", rows, want, err)
+		}
+	}
+	if _, err := LoadDir(write(t, "demo.yaml", strings.Replace(valid, "queries:", "pages:\n  inv: { title: x }\nqueries:", 1))); err == nil || !strings.Contains(err.Error(), "no rows") {
+		t.Errorf("page without rows: %v", err)
 	}
 }

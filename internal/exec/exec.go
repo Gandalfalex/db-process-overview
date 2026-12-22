@@ -16,6 +16,11 @@ type Request struct {
 	Args    []any // sql.Named bind values
 	MaxRows int
 	Timeout time.Duration
+
+	// Cache: how long Cache may reuse the result (0: not at all), and
+	// whether to skip a cached result and fetch again.
+	CacheTTL time.Duration
+	Refresh  bool
 }
 
 // Column is one result column. Name is as Oracle returns it (upper case
@@ -32,6 +37,11 @@ type Result struct {
 	Rows      [][]any
 	Truncated bool // more rows were available than MaxRows
 	Duration  time.Duration
+
+	// Set by Cache: when the rows were fetched, and whether this run
+	// reused them instead of asking Oracle.
+	FetchedAt time.Time
+	Cached    bool
 }
 
 // ColumnNames lists the column names in order.

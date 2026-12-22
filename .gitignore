@@ -1,1 +1,4 @@
 /runbook
+/runbook.app/
+.playwright-mcp/
+.env

@@ -1,97 +1,80 @@
 # runbook
 
-Saved, parameterized Oracle queries per project, served over HTTP. Spec:
-"Ticket query runbook tool: rough spec" (Claude doc).
+Saved, parameterized Oracle queries for investigating support tickets, as a
+macOS app or a small web server.
 
-Status: **M1 backend** — YAML loader, param validation, read-only Oracle
-executor, JSON API. Usable from curl. No UI yet (M2).
+The same handful of queries tends to get rewritten for every ticket, and
+the results pasted in by hand. runbook keeps them in one YAML file per
+project, reviewed in Git like code. Pick a query, fill in its parameters,
+and get the result as a table, a card, a number or a chart. Click an order
+number in one result and the next query opens with it filled in, so an
+investigation becomes a trail of links. Pages put related queries side by
+side, and the main page shows every project's dashboard.
 
-## Run
+runbook only reads: a read-only database user, a read-only transaction per
+run, bind variables, a timeout and a row cap. It is one Go binary with
+everything built in.
 
-```sh
-go run . check                       # validate projects/*.yaml
-export LINX_PROD_DSN='oracle://user:pass@host:1521/SERVICE'
-go run . serve -addr :8080 -dir projects
-```
+## Getting started
 
-```sh
-curl -s localhost:8080/api/projects
-curl -s -X POST localhost:8080/api/projects/linx/queries/stuck/run \
-  -d '{"params":{"hours":4}}'
-curl -s -X POST localhost:8080/api/projects/linx/queries/transfer-prot/run \
-  -d '{"params":{"order_id":"123456"},"datasource":"test"}'
-```
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /api/projects` | Projects with their queries and params (no DSNs) |
-| `POST /api/projects/{p}/queries/{q}/run` | Body `{"params":{…},"datasource":"…"}`; returns columns, rows, truncated, duration_ms, chart, link, url, warnings |
-| `GET /healthz` | Liveness |
-
-Status codes: 404 unknown project/query, 400 bad body or data source,
-422 invalid params (`fields` per param), 503 DSN env var not set,
-502 Oracle error, 504 timeout.
-
-## Project files
-
-One `projects/<name>.yaml` per project; see `projects/linx.yaml`. The loader
-rejects, with every problem listed:
-
-- unknown keys (typos), names that don't fit in a URL
-- SQL that is not exactly one SELECT/WITH (FOR UPDATE, INTO, PL/SQL blocks,
-  several statements); a trailing `;` is dropped
-- `:binds` without a param, params not used in the SQL
-- defaults/options that don't parse as the param type
-- unknown chart types, chart keys the chart ignores, links to missing
-  queries/params
-
-Changed files are picked up within 2 s; a broken file is logged and the last
-good set stays active.
-
-Param types: `string`, `int`, `number`, `date` (YYYY-MM-DD), `datetime`
-(YYYY-MM-DD HH:MM, `T` form, RFC 3339). Dates/times are Europe/Berlin. Empty
-optional params bind NULL, so `(:x IS NULL OR col = :x)` works.
-
-## Safety
-
-The real protection is a read-only DB user. In code: SQL checked at load and
-again before each run (`internal/sqlsafe`), bind variables only, each run in
-`SET TRANSACTION READ ONLY`, session time zone set, context timeout, row cap
-with `truncated` flag. NUMBER comes back as exact decimal text.
-
-## Relation to dbreader
-
-dbreader's packages are `internal/`, so they can't be imported from here.
-Copied/ported instead:
-
-- `internal/sqlsafe` — copied verbatim, plus the Oracle dialect and `Binds`.
-- `internal/exec` — read path, type names and value decoding ported from
-  dbreader's Oracle driver (go-ora, no Instant Client).
-
-If both should share code long-term, move those packages in dbreader out of
-`internal/` (e.g. `dbreader/sqlsafe`) and import them here.
-
-## Local Oracle and integration tests
-
-`dev/oracle/01-seed.sql` seeds an Oracle Free container (`runbook-oracle`,
-port 1522, so it can run next to dbreader's on 1521): table owner `LINX` with
-`TRANSFER_PROT`, and `RUNBOOK_RO`, a read-only user with CREATE SESSION,
-a SELECT grant and a synonym, as in production.
+**Desktop app (macOS):**
 
 ```sh
-make dev-db-up          # create or start; first start seeds (needs ~5 GB)
-make test-integration   # unit + integration tests against it
-make serve              # server against the dev DB
-make dev-db-reset       # remove the container; next dev-db-up seeds again
+make app
+cp -R runbook.app /Applications/
 ```
 
-The integration tests cover named binds (repeated, NULL, int, date),
-NUMBER above 2^53, DATE / TIMESTAMP WITH TIME ZONE / CLOB decoding, session
-time zone, truncation, timeout (and that the pool recovers from it), the
-read-only transaction stopping `FOR UPDATE` on the server, and the example
-project end to end through the HTTP API.
+On first start it creates `~/Library/Application Support/runbook`. Use
+"+ New project" in the sidebar to connect a database and build queries,
+charts and pages there. Or point Settings (Cmd+,) at a folder that already
+has project files.
 
-## Not done yet
+**In a browser:**
 
-M2+: query pages, charts, audit log, `sensitive` masking. Copy to Jira is
-out of scope.
+```sh
+cp .env.example .env && chmod 600 .env    # connection strings
+go run . check                            # validate projects/
+go run . serve                            # http://localhost:8080
+```
+
+A project file looks like this:
+
+```yaml
+project: shop
+title: Shop transfers
+datasources:
+  prod: { dsn_env: SHOP_PROD_DSN }
+default_datasource: prod
+
+queries:
+  errors-per-day:
+    title: Errors per day
+    params:
+      days: { type: int, default: 30 }
+    chart: bar
+    x: DAY
+    y: ERRORS
+    sql: |
+      SELECT TRUNC(timeean) AS day, COUNT(*) AS errors
+      FROM transfer_prot
+      WHERE status = 900 AND timeean >= SYSDATE - :days
+      GROUP BY TRUNC(timeean)
+      ORDER BY day
+```
+
+`projects/examples/gallery.yaml` has a working example of every chart.
+
+## Documentation
+
+- [The desktop app](docs/app.md)
+- [Using runbook](docs/using.md)
+- [Project files](docs/projects.md)
+- [Charts](docs/charts.md)
+- [Server and API](docs/server.md)
+- [Development](docs/development.md)
+
+The same pages are under "Docs" in the app.
+
+To have Claude Code write a chart into a project, use the
+`chart-builder` agent in `.claude/agents/`
+([how it works](docs/charts.md#letting-claude-write-a-chart)).

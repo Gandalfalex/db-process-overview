@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,9 @@ const (
 )
 
 var paramTypes = []string{TypeString, TypeInt, TypeNumber, TypeDate, TypeDatetime}
+
+// ParamTypes lists the param types.
+func ParamTypes() []string { return slices.Clone(paramTypes) }
 
 // Zone is the time zone dates and times are entered and shown in.
 var Zone = mustZone("Europe/Berlin")
@@ -89,7 +93,7 @@ func (p *Param) convert(raw string) (any, error) {
 		return n, nil
 	case TypeNumber:
 		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, errors.New("must be a number")
 		}
 		return f, nil

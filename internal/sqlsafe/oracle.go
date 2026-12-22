@@ -36,3 +36,33 @@ func Binds(sql string, d *Dialect) []string {
 	})
 	return out
 }
+
+// BindSpan is the byte range of one named bind (":name") in a statement;
+// Name is upper case.
+type BindSpan struct {
+	Start, End int
+	Name       string
+}
+
+// BindSpans locates the named binds of a statement, skipping strings,
+// quoted identifiers and comments, in order of appearance.
+func BindSpans(sql string, d *Dialect) []BindSpan {
+	var out []BindSpan
+	colon := -1
+	scan(sql, d.or(), func(pos int, word string, punct byte, _ bool) {
+		switch {
+		case punct == ':':
+			colon = pos
+		case word != "" && colon >= 0 && pos == colon+1:
+			end := pos
+			for end < len(sql) && isWordPart(rune(sql[end])) {
+				end++
+			}
+			out = append(out, BindSpan{Start: colon, End: end, Name: word})
+			colon = -1
+		default:
+			colon = -1
+		}
+	})
+	return out
+}

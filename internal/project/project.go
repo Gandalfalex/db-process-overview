@@ -17,9 +17,15 @@ type Project struct {
 	Title             string                 `yaml:"title"`
 	Datasources       map[string]*Datasource `yaml:"datasources"`
 	DefaultDatasource string                 `yaml:"default_datasource"`
-	Queries           Queries                `yaml:"queries"`
+	// Dashboard lists the queries shown on the main page, in this order.
+	// Each must run without input: every required param needs a default.
+	Dashboard []string `yaml:"dashboard"`
+	Queries   Queries  `yaml:"queries"`
+	// Pages put queries that belong together on one page, in rows.
+	Pages Pages `yaml:"pages"`
 
-	File string `yaml:"-"`
+	File  string   `yaml:"-"`
+	Group []string `yaml:"-"` // folders between the projects directory and the file
 }
 
 // Datasource is a named Oracle connection. The DSN itself never sits in the
@@ -28,12 +34,19 @@ type Datasource struct {
 	DSNEnv  string        `yaml:"dsn_env"`
 	Timeout time.Duration `yaml:"timeout"`
 	MaxRows int           `yaml:"max_rows"`
+	// Cache is how long a result is reused for the same query and params;
+	// 0s turns caching off. Unset means DefaultCache.
+	Cache *time.Duration `yaml:"cache"`
 }
 
 const (
 	DefaultTimeout = 30 * time.Second
-	DefaultMaxRows = 5000
+	// DefaultMaxRows is small on purpose: on large production tables
+	// without fitting indexes, fetching everything is what makes a query
+	// slow. Oracle is told to stop after this many rows.
+	DefaultMaxRows = 500
 	MaxMaxRows     = 100000
+	DefaultCache   = 2 * time.Minute
 )
 
 // Query is one saved SELECT with its parameters and how to show the result.
@@ -44,10 +57,15 @@ type Query struct {
 	Datasource  string `yaml:"datasource"`
 	Params      Params `yaml:"params"`
 
+	MaxRows int            `yaml:"max_rows"` // overrides the data source's
+	Cache   *time.Duration `yaml:"cache"`    // overrides the data source's
+
 	Chart string     `yaml:"chart"`
 	X     string     `yaml:"x"`
+	XEnd  string     `yaml:"x_end"` // timeline: end time column; else the next row's x
 	Y     StringList `yaml:"y"`
-	Color string     `yaml:"color"`
+	Color string     `yaml:"color"` // series / colour per value of this column
+	Value string     `yaml:"value"` // heatmap: the number in each cell
 	Link  *Link      `yaml:"link"`
 
 	SQL string `yaml:"sql"`
@@ -71,6 +89,82 @@ type Param struct {
 	Default  *string  `yaml:"default"`
 	Pattern  string   `yaml:"pattern"`
 	Options  []string `yaml:"options"`
+}
+
+// Page is a named layout of queries: rows of panels side by side.
+type Page struct {
+	ID          string `yaml:"-"`
+	Title       string `yaml:"title"`
+	Description string `yaml:"description"`
+	Rows        []Row  `yaml:"rows"`
+}
+
+// Row is the panels shown side by side.
+type Row []PanelRef
+
+// PanelRef places a query on a page. In the file it is the query id, or
+// {query: id, width: n} to make it n times as wide as a width-1 panel.
+type PanelRef struct {
+	Query string `yaml:"query" json:"query"`
+	Width int    `yaml:"width" json:"width"`
+}
+
+func (r *PanelRef) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		r.Query = n.Value
+		return nil
+	}
+	type plain PanelRef
+	return strictDecode(n, (*plain)(r))
+}
+
+// Columns is the number of grid columns of the row: its widths added up.
+func (r Row) Columns() int {
+	n := 0
+	for _, p := range r {
+		n += p.Width
+	}
+	return n
+}
+
+// MaxRowWidth caps the widths of one row added up.
+const MaxRowWidth = 6
+
+// Pages keeps the pages in file order, which is the order of the sidebar.
+type Pages []*Page
+
+func (ps *Pages) UnmarshalYAML(n *yaml.Node) error {
+	return orderedMap(n, "pages", func(key string, v *yaml.Node) error {
+		pg := &Page{ID: key}
+		if err := strictDecode(v, pg); err != nil {
+			return fmt.Errorf("page %s (line %d): %w", key, v.Line, err)
+		}
+		*ps = append(*ps, pg)
+		return nil
+	})
+}
+
+// Page finds a page by id.
+func (p *Project) Page(id string) *Page {
+	for _, pg := range p.Pages {
+		if pg.ID == id {
+			return pg
+		}
+	}
+	return nil
+}
+
+// Queries lists the page's queries, row by row.
+func (pg *Page) Queries(p *Project) []*Query {
+	var out []*Query
+	for _, row := range pg.Rows {
+		for _, ref := range row {
+			if q := p.Query(ref.Query); q != nil {
+				out = append(out, q)
+			}
+		}
+	}
+	return out
 }
 
 // Query finds a query by id.
@@ -98,6 +192,33 @@ func (p *Project) DatasourceFor(q *Query, requested string) (string, *Datasource
 		return "", nil, fmt.Errorf("unknown data source %q (%s)", name, strings.Join(p.DatasourceNames(), ", "))
 	}
 	return name, ds, nil
+}
+
+// Limits are the row cap and cache lifetime of a run of q on ds: the
+// query's own settings, else the data source's.
+func (q *Query) Limits(ds *Datasource) (maxRows int, cache time.Duration) {
+	maxRows, cache = ds.MaxRows, DefaultCache
+	if q.MaxRows > 0 {
+		maxRows = q.MaxRows
+	}
+	if ds.Cache != nil {
+		cache = *ds.Cache
+	}
+	if q.Cache != nil {
+		cache = *q.Cache
+	}
+	return maxRows, cache
+}
+
+// DashboardQueries are the queries of the main page, in the listed order.
+func (p *Project) DashboardQueries() []*Query {
+	var out []*Query
+	for _, id := range p.Dashboard {
+		if q := p.Query(id); q != nil {
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 // DatasourceNames lists the data source names, sorted.

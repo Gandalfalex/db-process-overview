@@ -3,14 +3,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"runbook/internal/exec"
@@ -23,6 +27,18 @@ type Server struct {
 	getenv   func(string) string
 	log      *slog.Logger
 	mux      *http.ServeMux
+	edit     bool // draft runs of edited SQL allowed
+	desktop  bool // shown in the desktop app, not in a browser
+
+	files  *Files     // what the builder writes to; nil without builder
+	fileMu sync.Mutex // one save at a time
+
+	settings *Settings // nil outside the desktop app
+	docs     fs.FS     // nil: no /docs
+
+	inlineWait time.Duration // how long a page waits for its panels
+	pendMu     sync.Mutex
+	pending    map[string]*pendingPanel
 }
 
 // Option changes a Server; used by tests.
@@ -31,14 +47,45 @@ type Option func(*Server)
 // WithEnv replaces os.Getenv for looking up DSNs.
 func WithEnv(getenv func(string) string) Option { return func(s *Server) { s.getenv = getenv } }
 
+// WithInlineWait sets how long pages wait for their queries; panels still running then are loaded by the browser.
+func WithInlineWait(d time.Duration) Option { return func(s *Server) { s.inlineWait = d } }
+
+// WithEdit allows running edited SQL as drafts from the query page.
+func WithEdit(on bool) Option { return func(s *Server) { s.edit = on } }
+
+// WithDesktop adapts the pages to the desktop app: back and forward
+// buttons, and results are copied as text since links only work here.
+func WithDesktop() Option { return func(s *Server) { s.desktop = true } }
+
 func New(projects func() *project.Set, ex exec.Executor, log *slog.Logger, opts ...Option) *Server {
-	s := &Server{projects: projects, exec: ex, getenv: os.Getenv, log: log, mux: http.NewServeMux()}
+	s := &Server{projects: projects, exec: ex, getenv: os.Getenv, log: log, mux: http.NewServeMux(),
+		inlineWait: 50 * time.Millisecond, pending: map[string]*pendingPanel{}}
 	for _, o := range opts {
 		o(s)
 	}
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	s.mux.HandleFunc("GET /api/projects", s.listProjects)
 	s.mux.HandleFunc("POST /api/projects/{p}/queries/{q}/run", s.runQuery)
+	s.mux.HandleFunc("GET /{$}", s.home)
+	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { s.notFound(w, "no page at "+r.URL.Path) })
+	s.mux.HandleFunc("GET /q/{p}/{q}", s.queryPage)
+	s.mux.HandleFunc("POST /q/{p}/{q}/draft", s.draftRun)
+	s.mux.HandleFunc("GET /p/{p}", s.boardPage)
+	s.mux.HandleFunc("GET /p/{p}/{page}", s.layoutPage)
+	if s.docs != nil {
+		s.docsRoutes()
+	}
+	s.mux.HandleFunc("GET /panel/{token}", s.panelFragment)
+	s.mux.HandleFunc("POST /panel/{token}/cancel", s.own(s.cancelPanel))
+	if s.settings != nil {
+		s.settingsRoutes()
+	}
+	if s.files != nil {
+		s.builderRoutes()
+		s.layoutRoutes()
+		s.sourcesRoutes()
+	}
+	s.mux.Handle("GET /static/", staticFS())
 	return s
 }
 
@@ -51,7 +98,18 @@ type projectJSON struct {
 	Title             string      `json:"title,omitempty"`
 	Datasources       []string    `json:"datasources"`
 	DefaultDatasource string      `json:"default_datasource"`
+	Group             []string    `json:"group,omitempty"`
+	Dashboard         []string    `json:"dashboard,omitempty"`
 	Queries           []queryJSON `json:"queries"`
+	Pages             []pageJSON  `json:"pages,omitempty"`
+}
+
+type pageJSON struct {
+	ID          string               `json:"id"`
+	Title       string               `json:"title"`
+	Description string               `json:"description,omitempty"`
+	URL         string               `json:"url"`
+	Rows        [][]project.PanelRef `json:"rows"`
 }
 
 type queryJSON struct {
@@ -80,6 +138,11 @@ func (s *Server) listProjects(w http.ResponseWriter, _ *http.Request) {
 		pj := projectJSON{
 			Name: p.Name, Title: p.Title, Datasources: p.DatasourceNames(),
 			DefaultDatasource: p.DefaultDatasource, Queries: []queryJSON{},
+			Group: p.Group, Dashboard: p.Dashboard,
+		}
+		for _, pg := range p.Pages {
+			pj.Pages = append(pj.Pages, pageJSON{ID: pg.ID, Title: pg.Title, Description: pg.Description,
+				URL: pageURL(p.Name, pg.ID), Rows: rowsJSON(pg.Rows)})
 		}
 		for _, q := range p.Queries {
 			qj := queryJSON{
@@ -99,11 +162,20 @@ func (s *Server) listProjects(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func rowsJSON(rows []project.Row) [][]project.PanelRef {
+	out := make([][]project.PanelRef, len(rows))
+	for i, r := range rows {
+		out[i] = r
+	}
+	return out
+}
+
 // --- POST /api/projects/{p}/queries/{q}/run
 
 type runRequest struct {
 	Params     map[string]json.RawMessage `json:"params"`
 	Datasource string                     `json:"datasource"`
+	Refresh    bool                       `json:"refresh"` // skip a cached result
 }
 
 type runResponse struct {
@@ -116,6 +188,8 @@ type runResponse struct {
 	Rows       [][]any           `json:"rows"`
 	Truncated  bool              `json:"truncated"`
 	DurationMS int64             `json:"duration_ms"`
+	Cached     bool              `json:"cached"` // reused, not fetched for this request
+	FetchedAt  time.Time         `json:"fetched_at"`
 	Chart      project.Chart     `json:"chart"`
 	Link       *project.Link     `json:"link,omitempty"`
 	Warnings   []string          `json:"warnings,omitempty"`
@@ -143,7 +217,7 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
+		if err := dec.Decode(&req); err != nil && !(errors.Is(err, io.EOF) && r.ContentLength < 0) {
 			writeError(w, http.StatusBadRequest, "request body: %v", err)
 			return
 		}
@@ -153,59 +227,102 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "params: %v", err)
 		return
 	}
-	args, used, err := q.Bind(raw)
-	if perr, ok := errors.AsType[project.ParamError](err); ok {
-		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: perr.Error(), Fields: perr})
+	out, rerr := s.execute(r.Context(), p, q, raw, runOpts{Datasource: req.Datasource, Refresh: req.Refresh})
+	if rerr != nil {
+		writeJSON(w, rerr.Status, errorResponse{Error: rerr.Msg, Fields: rerr.Fields})
 		return
 	}
-	dsName, ds, err := p.DatasourceFor(q, req.Datasource)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// runError is a failed run with the HTTP status it maps to.
+type runError struct {
+	Status int
+	Msg    string
+	Fields project.ParamError // per-param problems, for 422
+}
+
+// runOpts are the per-request choices of a run.
+type runOpts struct {
+	Datasource string // requested data source; "" for the query's or the default
+	Refresh    bool   // fetch again even if a cached result is fresh
+	NoCache    bool   // neither use nor keep a cached result (drafts)
+}
+
+// execute validates the params, picks the data source and runs q. The API
+// and the pages all go through here.
+func (s *Server) execute(ctx context.Context, p *project.Project, q *project.Query, raw map[string]string, o runOpts) (*runResponse, *runError) {
+	args, used, err := q.Bind(raw)
+	if perr, ok := errors.AsType[project.ParamError](err); ok {
+		return nil, &runError{Status: http.StatusUnprocessableEntity, Msg: perr.Error(), Fields: perr}
+	}
+	dsName, ds, err := p.DatasourceFor(q, o.Datasource)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
+		return nil, &runError{Status: http.StatusBadRequest, Msg: err.Error()}
 	}
 	dsn := s.getenv(ds.DSNEnv)
 	if dsn == "" {
-		writeError(w, http.StatusServiceUnavailable, "data source %s is not configured: %s is not set", dsName, ds.DSNEnv)
-		return
+		return nil, &runError{Status: http.StatusServiceUnavailable,
+			Msg: fmt.Sprintf("data source %s is not configured: %s is not set", dsName, ds.DSNEnv)}
 	}
 
-	res, err := s.exec.Run(r.Context(), exec.Request{
-		DSN: dsn, SQL: q.SQL, Args: args, MaxRows: ds.MaxRows, Timeout: ds.Timeout,
+	maxRows, ttl := q.Limits(ds)
+	if o.NoCache {
+		ttl = 0
+	}
+	res, err := s.exec.Run(ctx, exec.Request{
+		DSN: dsn, SQL: q.SQL, Args: args, MaxRows: maxRows, Timeout: ds.Timeout,
+		CacheTTL: ttl, Refresh: o.Refresh,
 	})
 	logAttrs := []any{"project", p.Name, "query", q.ID, "datasource", dsName}
 	if err != nil {
 		status := http.StatusBadGateway
+		if errors.Is(err, context.Canceled) {
+			s.log.Info("run cancelled", logAttrs...)
+			return nil, &runError{Status: http.StatusConflict, Msg: "Cancelled. Run it again to get a result."}
+		}
 		if errors.Is(err, exec.ErrTimeout) {
 			status = http.StatusGatewayTimeout
 		}
 		s.log.Warn("run failed", append(logAttrs, "err", err)...)
-		writeError(w, status, "%v", err)
-		return
+		return nil, &runError{Status: status, Msg: err.Error()}
 	}
-	s.log.Info("run", append(logAttrs, "rows", len(res.Rows), "truncated", res.Truncated, "took", res.Duration.Round(time.Millisecond))...)
+	if !res.Cached {
+		s.log.Info("run", append(logAttrs, "rows", len(res.Rows), "truncated", res.Truncated, "took", res.Duration.Round(time.Millisecond))...)
+	}
 
-	out := runResponse{
+	out := &runResponse{
 		Project: p.Name, Query: q.ID, Datasource: dsName, Params: used,
 		URL:     RunURL(p.Name, q.ID, used, dsName, p.DefaultDatasource),
 		Columns: res.Columns, Rows: res.Rows, Truncated: res.Truncated,
 		DurationMS: res.Duration.Milliseconds(), Link: q.Link,
+		Cached: res.Cached, FetchedAt: res.FetchedAt,
 	}
 	if out.Rows == nil {
 		out.Rows = [][]any{}
 	}
 	var warning string
 	out.Chart, warning = q.ResolveChart(res.ColumnNames())
+	if warning == "" && out.Chart.Type == project.ChartTimeline {
+		for _, col := range []string{out.Chart.X, out.Chart.XEnd} {
+			if t := columnType(res.Columns, col); col != "" && !isTime(t) {
+				out.Chart, warning = project.Chart{Type: project.ChartTable},
+					fmt.Sprintf("shown as table: timeline needs a DATE or TIMESTAMP column, %s is %s", col, t)
+				break
+			}
+		}
+	}
 	if warning != "" {
 		out.Warnings = append(out.Warnings, warning)
 	}
 	if res.Truncated {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("result cut off after %d rows", ds.MaxRows))
+		out.Warnings = append(out.Warnings, fmt.Sprintf("only the first %d rows were fetched: narrow the parameters to see the rest", maxRows))
 	}
 	if q.Link != nil && !hasColumn(res.Columns, q.Link.Column) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("link column %s is not in the result", q.Link.Column))
 		out.Link = nil
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 // RunURL is the shareable page URL of a run: /q/{project}/{query}?params.
@@ -248,6 +365,17 @@ func paramStrings(in map[string]json.RawMessage) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+func columnType(cols []exec.Column, name string) string {
+	for _, c := range cols {
+		if c.Name == name {
+			return c.Type
+		}
+	}
+	return ""
+}
+
+func isTime(typ string) bool { return typ == "DATE" || strings.HasPrefix(typ, "TIMESTAMP") }
 
 func hasColumn(cols []exec.Column, name string) bool {
 	for _, c := range cols {

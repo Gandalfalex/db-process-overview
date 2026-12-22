@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +71,13 @@ func (o *Oracle) Run(ctx context.Context, req Request) (*Result, error) {
 		defer cancel()
 	}
 	start := time.Now()
-	res, err := o.run(ctx, db, req)
+	res, err := o.run(ctx, db, req, true)
+	if err != nil && isAmbiguousColumn(err) && ctx.Err() == nil {
+		// The top-N wrapper selects *, which Oracle refuses when two
+		// columns share a name (SELECT a.id, b.id ...). Run unwrapped; the
+		// row cap then only stops the fetch.
+		res, err = o.run(ctx, db, req, false)
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
@@ -84,7 +91,19 @@ func (o *Oracle) Run(ctx context.Context, req Request) (*Result, error) {
 // ErrTimeout is returned when a run exceeds its data source's timeout.
 var ErrTimeout = errors.New("query timed out")
 
-func (o *Oracle) run(ctx context.Context, db *sql.DB, req Request) (*Result, error) {
+// limit wraps stmt so Oracle stops after n rows. ROWNUM over an inline
+// view is Oracle's documented top-N form (on every version): the order of
+// the inner ORDER BY is kept, and the optimizer plans for the first rows
+// instead of the whole result, so a capped query on a large table without
+// a fitting index stops early instead of reading everything.
+func limit(stmt string, n int) string {
+	return "SELECT * FROM (\n" + stmt + "\n) WHERE ROWNUM <= " + strconv.Itoa(n)
+}
+
+// isAmbiguousColumn is ORA-00918 "column ambiguously defined".
+func isAmbiguousColumn(err error) bool { return strings.Contains(err.Error(), "ORA-00918") }
+
+func (o *Oracle) run(ctx context.Context, db *sql.DB, req Request, wrap bool) (*Result, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -109,7 +128,11 @@ func (o *Oracle) run(ctx context.Context, db *sql.DB, req Request) (*Result, err
 	if _, err := tx.ExecContext(ctx, "SET TRANSACTION READ ONLY"); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, req.SQL, req.Args...)
+	stmt := req.SQL
+	if wrap && req.MaxRows > 0 {
+		stmt = limit(stmt, req.MaxRows+1) // one more, to know it was cut off
+	}
+	rows, err := tx.QueryContext(ctx, stmt, req.Args...)
 	if err != nil {
 		return nil, err
 	}

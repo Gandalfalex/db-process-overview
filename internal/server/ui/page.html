@@ -1,0 +1,297 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+<script>try{const t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f5fbf'/%3E%3Cpath d='M4 5h8M4 8h8M4 11h5' stroke='white' stroke-width='1.6'/%3E%3C/svg%3E">
+<script src="/static/app.js" defer></script>
+{{if .HasChart}}<script src="/static/vendor/echarts/echarts.min.js" defer></script>
+<script src="/static/charts.js" defer></script>{{end}}
+</head>
+<body{{if or .Board .Home .Builder .Layout .Sources .Doc}} class="wide"{{end}}{{if .Unsaved}} data-unsaved{{end}}>
+<aside class="nav">
+  <div class="nav-top">
+    <a class="brand" href="/">runbook</a>
+    {{if .Desktop}}<button type="button" data-history="back" aria-label="Back" title="Back  ⌘[">‹</button><button type="button" data-history="forward" aria-label="Forward" title="Forward  ⌘]">›</button>{{end}}
+  </div>
+  <input type="search" class="nav-search" placeholder="Search queries  /" aria-label="Search queries in all projects">
+  {{template "navfolder" (nav .Root .)}}
+  <p class="nav-build">{{if .CanBuild}}<a href="/new">+ New project</a><a href="/connections">Connections</a>{{end}}{{if .HasSettings}}<a href="/settings">Settings</a>{{end}}{{if .HasDocs}}<a href="/docs">Docs</a>{{end}}</p>
+  <p class="nav-empty muted" hidden>No query matches.</p>
+  <div class="theme" role="group" aria-label="Theme">
+    <button type="button" data-theme-set="auto">Auto</button>
+    <button type="button" data-theme-set="light">Light</button>
+    <button type="button" data-theme-set="dark">Dark</button>
+  </div>
+</aside>
+
+<main>
+{{if .NotFound}}
+  <h1>Not found</h1>
+  <p class="muted">{{.NotFound}}</p>
+{{else if .Builder}}
+  {{template "builder" .}}
+{{else if .NewProject}}
+  {{template "newproject" .NewProject}}
+{{else if .Doc}}
+  <div class="doc-wrap">
+    <nav class="doc-nav" aria-label="Docs">{{range .Doc.Pages}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Title}}</a>{{end}}</nav>
+    <article class="doc">{{.Doc.HTML}}</article>
+  </div>
+{{else if .Sources}}
+  {{template "sources" .Sources}}
+{{else if .Layout}}
+  {{template "layout" .}}
+{{else if .Settings}}
+  {{template "settings" .Settings}}
+{{else if .Connections}}
+  {{template "connections" .Connections}}
+{{else if .Board}}
+  {{template "board" .}}
+{{else if .Query}}
+  {{template "query" .}}
+{{else if .Home}}
+  {{template "home" .}}
+{{end}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "navfolder"}}{{$d := .Page}}
+{{range $p := .F.Projects}}
+{{$current := and $d.Project (eq $d.Project.Name $p.Name)}}
+<section class="nav-project{{if $current}} current{{end}}"{{if not $current}} data-collapsed{{end}}>
+  <h2><a href="{{boardURL $p.Name}}"{{if and $current $d.Board (not $d.Page)}} aria-current="page"{{end}} title="All queries of {{or $p.Title $p.Name}} on one page">{{or $p.Title $p.Name}}</a></h2>
+  <ul>
+    {{range $p.Pages}}
+    <li class="nav-page" data-search="{{searchPage $p .}}"><a href="{{pageURL $p.Name .ID}}"{{if and $current $d.Page (eq $d.Page.ID .ID)}} aria-current="page"{{end}}>{{.Title}}</a></li>
+    {{end}}
+    {{range $p.Queries}}
+    <li data-search="{{searchText $p .}}"><a href="{{queryURL $p.Name .ID}}"{{if and $d.Query $current (eq $d.Query.ID .ID)}} aria-current="page"{{end}}>{{.Title}}</a></li>
+    {{end}}
+  </ul>
+</section>
+{{end}}
+{{range .F.Folders}}
+<details class="nav-group"{{if or (not $d.Project) (.Has $d.Project)}} open{{end}}>
+  <summary>{{.Name}}</summary>
+  {{template "navfolder" (nav . $d)}}
+</details>
+{{end}}
+{{end}}
+
+{{define "home"}}
+<header class="qhead home-head">
+  <div>
+    <h1>Overview</h1>
+    <p class="muted">The dashboards of all projects, side by side. Click a project to see all its queries; a linked value opens it there.</p>
+  </div>
+  {{if .Cached}}<a class="refresh" href="{{.Refresh}}">Refresh all</a>{{end}}
+</header>
+{{range .Sections}}
+<section class="dash">
+  <h2 class="dash-head">{{with groupPath .Project}}<span class="muted">{{.}} /</span> {{end}}<a href="{{boardURL .Project.Name}}">{{or .Project.Title .Project.Name}}</a>{{if $.CanBuild}} <a class="action small" href="{{overviewURL .Project.Name}}">Arrange</a>{{end}}</h2>
+  <div class="board">{{range .Panels}}{{template "card" .}}{{end}}</div>
+</section>
+{{else}}
+{{if and .CanBuild (not .Projects)}}
+<div class="card hint">
+  <strong>No projects yet.</strong>
+  <p class="muted">A project holds the queries for one application and the databases they run on.</p>
+  <p><a class="action" href="/new">Create a project</a>{{if .HasSettings}} &nbsp;or <a href="/settings">use a folder that has some</a>{{end}}</p>
+</div>
+{{else}}
+<div class="card hint">
+  <strong>No dashboards yet.</strong>
+  <p class="muted">List the queries a project should show here in its file, e.g. <code>dashboard: [errors-today, status-today, started-per-hour]</code>. They run with their default parameters.</p>
+</div>
+{{end}}
+{{end}}
+{{end}}
+
+{{define "card"}}
+<section class="card panel{{if wide .}} span{{end}}" id="{{.Anchor}}">
+  <header class="panel-head">
+    <h2>{{.Query.Title}}</h2>
+    <span class="muted">{{.Query.Chart}}</span>
+    <a class="open" href="{{.Open}}">Open ↗</a>
+  </header>
+  {{if .Pending}}
+    <p class="pending muted{{if isChart .Query.Chart}} pending-chart{{end}}" data-load="{{.Pending}}" role="status"><span class="spinner" aria-hidden="true"></span>Running… the result appears here when the query is done. <button type="button" class="link" data-cancel="{{.Pending}}/cancel">Cancel</button><noscript> Without JavaScript it cannot be filled in: <a href="{{.Open}}">open the query</a>.</noscript></p>
+  {{else if .Missing}}
+    <p class="muted needs">Needs {{range $i, $m := .Missing}}{{if $i}}, {{end}}<strong>{{$m}}</strong>{{end}}: enter it above, or click a linked value in another panel.</p>
+  {{else}}
+    {{template "result" .}}
+  {{end}}
+  {{template "sql" .}}
+</section>
+{{end}}
+
+{{define "form"}}
+<form class="params" method="get" action="{{.Action}}">
+  {{range .Fields}}
+  <label class="{{if .Error}}invalid{{end}}">
+    <span>{{.Label}}{{if .Required}} <abbr title="required">*</abbr>{{end}}</span>
+    {{if .Options}}
+    <select name="{{.Name}}"{{if .Required}} required{{end}}>
+      {{if not .Required}}<option value=""></option>{{end}}
+      {{$v := .Value}}{{range .Options}}<option{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+    {{else}}
+    <input name="{{.Name}}" type="{{.Input}}" value="{{.Value}}"{{if .Step}} step="{{.Step}}"{{end}}{{if .Pattern}} pattern="{{.Pattern}}"{{end}}{{if .Required}} required{{end}}>
+    {{end}}
+    {{if .Error}}<small>{{.Error}}</small>{{end}}
+  </label>
+  {{end}}
+  {{if .Datasources}}
+  <label>
+    <span>data source</span>
+    <select name="datasource">
+      {{$ds := .Datasource}}{{range .Datasources}}<option{{if eq . $ds}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  {{end}}
+  <button type="submit">Run{{if .Board}} all{{end}}</button>
+</form>
+{{end}}
+
+{{define "query"}}
+<header class="qhead">
+  <p class="crumb">{{with groupPath .Project}}{{.}} / {{end}}<a href="{{boardURL .Project.Name}}">{{or .Project.Title .Project.Name}}</a></p>
+  <h1>{{.Query.Title}}{{if .CanBuild}} <a class="action small" href="{{buildURL .Project.Name .Query.ID}}">Edit</a>{{end}}</h1>
+  {{if .Query.Description}}<p class="muted">{{.Query.Description}}</p>{{end}}
+</header>
+{{template "form" .}}
+{{range .Panels}}{{template "single" .}}{{end}}
+{{end}}
+
+{{define "single"}}<div class="query-result">{{template "panel" .}}</div>{{end}}
+
+{{define "board"}}
+<header class="qhead home-head">
+  <div>
+    <p class="crumb">{{with groupPath .Project}}{{.}} / {{end}}{{if .Page}}<a href="{{boardURL .Project.Name}}">{{or .Project.Title .Project.Name}}</a>{{end}}</p>
+    {{if .Page}}
+    <h1>{{.Page.Title}}</h1>
+    {{if .Page.Description}}<p class="muted">{{.Page.Description}}</p>{{end}}
+    {{else}}
+    <h1>{{or .Project.Title .Project.Name}}</h1>
+    <p class="muted">All queries on one page. Clicking a linked value (an order number) fills it in here and jumps to the query that needs it.</p>
+    {{if .Project.Pages}}<p class="page-links">Pages: {{range $i, $pg := .Project.Pages}}{{if $i}} · {{end}}<a href="{{pageURL $.Project.Name $pg.ID}}">{{$pg.Title}}</a>{{end}}</p>{{end}}
+    {{end}}
+  </div>
+  {{if .CanBuild}}{{if .Page}}<a class="refresh" href="{{layoutURL .Project.Name .Page.ID}}">Edit page</a>{{else}}<a class="refresh" href="{{layoutURL .Project.Name ""}}">+ New page</a>{{end}}
+  <a class="refresh" href="{{buildURL .Project.Name ""}}">+ New query</a>
+  {{if not .Page}}<a class="refresh" href="{{sourcesURL .Project.Name}}">Data sources</a>{{end}}{{end}}
+  {{if .Cached}}<a class="refresh" href="{{.Refresh}}">Refresh all</a>{{end}}
+</header>
+{{if .Fields}}{{template "form" .}}{{else if .Datasources}}{{template "form" .}}{{end}}
+{{if .Page}}
+{{range .Rows}}
+<div class="layout-row" style="grid-template-columns: repeat({{.Columns}}, minmax(0, 1fr))">
+  {{range .Cells}}<div class="layout-cell" style="grid-column: span {{.Width}}">{{template "card" .Panel}}</div>{{end}}
+</div>
+{{end}}
+{{else}}
+<div class="board">
+  {{range .Panels}}{{template "card" .}}{{end}}
+</div>
+{{end}}
+{{end}}
+
+{{define "panel"}}
+{{if .Preview}}{{else}}{{if .Draft}}<p class="warn draft-banner"><strong>Edited — not the saved query.</strong> This run is not shareable and not saved. Copy it as YAML to put it into the project file.</p>{{end}}
+{{template "sql" .}}{{end}}
+{{if .Error}}
+<div class="card error"><strong>{{if and .Draft (not .Ran)}}Draft refused{{else}}Query failed{{end}}</strong><pre>{{.Error}}</pre></div>
+{{end}}
+{{if .Pending}}
+<div class="card" id="{{.Anchor}}">
+  <p class="pending muted{{if isChart .Query.Chart}} pending-chart{{end}}" data-load="{{.Pending}}" role="status"><span class="spinner" aria-hidden="true"></span>Running… the result appears here when the query is done. <button type="button" class="link" data-cancel="{{.Pending}}/cancel">Cancel</button><noscript> Without JavaScript it cannot be filled in: <a href="{{.Pending}}">show the plain result</a>.</noscript></p>
+</div>
+{{else if .Result}}
+<div class="card result" id="{{.Anchor}}">{{template "result" .}}</div>
+{{else if not .Ran}}{{if not .Error}}
+<p class="muted">Fill in the parameters and run.</p>
+{{end}}{{end}}
+{{end}}
+
+{{define "sql"}}
+<details class="sql"{{if .Draft}} open{{end}}>
+  <summary>SQL</summary>
+  <pre class="sqltext">{{range .SQL}}{{if .Bind}}<mark title="bind variable">{{.Text}}{{if .Known}}<span class="bv">{{if .Null}}NULL{{else}}{{.Value}}{{end}}</span>{{end}}</mark>{{else}}{{.Text}}{{end}}{{end}}</pre>
+  {{if .Edit}}
+  <details class="edit"{{if .Draft}} open{{end}}>
+    <summary>Edit and run as draft</summary>
+    <form method="post" action="{{.EditURL}}" class="draft-form">
+      <textarea name="sql" rows="10" spellcheck="false" aria-label="SQL to run as a draft">{{.EditSQL}}</textarea>
+      {{range $k, $v := .Values}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+      {{if .DS}}<input type="hidden" name="datasource" value="{{.DS}}">{{end}}
+      <div class="draft-actions">
+        <button type="submit">Run draft</button>
+        {{if .BuildURL}}<button type="submit" class="link" formaction="{{.BuildURL}}" name="do" value="open">Open in builder to save</button>{{end}}
+        <button type="button" class="link" data-reset-sql="{{.Query.SQL}}">Reset to saved</button>
+        {{if .DraftYAML}}<button type="button" class="link" data-copy-text="{{.DraftYAML}}">Copy as YAML</button>{{end}}
+        <span class="muted">Runs once with the parameters above. Same rules as saved queries: one SELECT/WITH, read-only, only this query's params. Not saved; logged.</span>
+      </div>
+    </form>
+  </details>
+  {{end}}
+</details>
+{{end}}
+
+{{define "result"}}
+{{with .Result}}
+  <div class="meta">
+    <span><strong>{{len .Rows}}</strong> rows{{if .Truncated}} (cut off){{end}}</span>
+    <span>{{.DurationMS}} ms</span>
+    <span>{{.Datasource}}</span>
+    {{if .Cached}}<span class="cached" title="Fetched {{.FetchedAt.Format "2006-01-02 15:04:05"}}; reused instead of asking the database again">cached · {{age .FetchedAt}} ago</span>{{if $.Refresh}}<a href="{{$.Refresh}}">Refresh</a>{{end}}{{end}}
+    {{if not $.Draft}}{{if not $.Open}}{{if $.Desktop}}<button type="button" class="link" data-copy-text="{{markdown $}}">Copy result</button>{{else}}<button type="button" class="link" data-copy="{{.URL}}">Copy link</button>{{end}}{{end}}{{end}}
+    {{if eq $.View.Kind "table"}}{{if gt (len .Rows) 5}}<input type="search" class="filter" placeholder="Filter rows" aria-label="Filter rows">{{end}}{{end}}
+  </div>
+  {{range .Warnings}}<p class="warn">{{.}}</p>{{end}}
+  {{range $.Advice}}<p class="hint"><strong>Chart check:</strong> {{.}}</p>{{end}}
+{{end}}
+{{if .Error}}{{if .Open}}<div class="error inline"><pre>{{.Error}}</pre></div>{{end}}{{end}}
+{{with .View}}
+  {{if .ChartJSON}}
+    <div class="chart chart-{{.Kind}}" data-chart="{{.ChartJSON}}" role="img" aria-label="{{.Kind}} chart of the result; the rows are in the table below"></div>
+    <details class="rows">
+      <summary>Table</summary>
+      {{template "table" .}}
+    </details>
+  {{else if eq .Kind "stat"}}
+    <div class="stat"><span class="value">{{if .Stat.Null}}–{{else}}{{.Stat.Text}}{{end}}</span><span class="muted">{{.Label}}</span></div>
+  {{else if eq .Kind "kv"}}
+    {{$row := index .Rows 0}}
+    <dl class="kv">
+      {{range $i, $c := .Columns}}{{$cell := index $row $i}}
+      <dt>{{$c}}</dt><dd>{{template "cell" $cell}}</dd>
+      {{end}}
+    </dl>
+  {{else if .Rows}}
+    {{template "table" .}}
+  {{else}}
+    <p class="muted empty">No rows.</p>
+  {{end}}
+{{end}}
+{{end}}
+
+{{define "table"}}
+<div class="scroll">
+<table>
+  <thead><tr>{{range $i, $c := .Columns}}<th data-col="{{$i}}" title="{{index $.Types $i}}" tabindex="0"{{if index $.Nums $i}} class="num"{{end}}>{{$c}}</th>{{end}}</tr></thead>
+  <tbody>
+    {{range .Rows}}<tr>{{range .}}<td{{if .Num}} class="num"{{end}}>{{template "cell" .}}</td>{{end}}</tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+
+{{define "cell"}}{{if .Null}}<span class="null">NULL</span>{{else if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}

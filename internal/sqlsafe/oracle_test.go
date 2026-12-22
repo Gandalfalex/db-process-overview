@@ -60,3 +60,11 @@ func TestBinds(t *testing.T) {
 		}
 	}
 }
+
+func TestBindSpans(t *testing.T) {
+	sql := "select ':no' from t where a = :order_id and b = :Hours"
+	got := BindSpans(sql, Oracle)
+	if len(got) != 2 || sql[got[0].Start:got[0].End] != ":order_id" || got[1].Name != "HOURS" || sql[got[1].Start:got[1].End] != ":Hours" {
+		t.Fatalf("%+v", got)
+	}
+}
