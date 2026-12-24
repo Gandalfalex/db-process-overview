@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// maxColors is the size of the palette in charts.js; further colour values
+// share one grey.
+const maxColors = 32
+
 // Advice looks at a result drawn as chart c and says what would make the
 // chart misleading or hard to read: values of the wrong kind, rows that
 // should have been grouped, too many categories. ResolveChart already
@@ -77,8 +81,8 @@ func Advice(c Chart, columns []string, rows [][]any) []string {
 			say("x %s repeats (%d rows, %d distinct): GROUP BY %s, or split the series with color", c.X, len(rows), n, c.X)
 		}
 		if c.Color != "" {
-			if n := distinct(c.Color); n > 8 {
-				say("color %s has %d values; past 8 they share one grey: group the small ones in SQL", c.Color, n)
+			if n := distinct(c.Color); n > maxColors {
+				say("color %s has %d values; past 32 they share one grey: group the small ones in SQL", c.Color, n)
 			}
 		}
 		if c.Type == ChartBar && distinct(c.X) > 60 {
@@ -113,7 +117,7 @@ func Advice(c Chart, columns []string, rows [][]any) []string {
 	case ChartPie:
 		numbers(c.Y[0])
 		if n := distinct(c.X); n > 8 {
-			say("%d slices; past 8 they share one grey and small ones vanish: keep the top 7 and sum the rest as 'other' in SQL, or use a bar", n)
+			say("%d slices; past 8 small ones vanish: keep the top 7 and sum the rest as 'other' in SQL, or use a bar", n)
 		}
 		if bad := firstNot(vals(c.Y[0]), func(s string) bool { f, err := strconv.ParseFloat(s, 64); return err != nil || f >= 0 }); bad != "" {
 			say("negative size %s: a pie cannot show it; use a bar", bad)
@@ -146,8 +150,8 @@ func Advice(c Chart, columns []string, rows [][]any) []string {
 		if len(rows) < 20 {
 			say("%d rows: too few for a distribution; widen the range or show them as a table", len(rows))
 		}
-		if c.Color != "" && distinct(c.Color) > 8 {
-			say("color %s has %d values; past 8 they share one grey", c.Color, distinct(c.Color))
+		if c.Color != "" && distinct(c.Color) > maxColors {
+			say("color %s has %d values; past 32 they share one grey", c.Color, distinct(c.Color))
 		}
 	case ChartCalendar:
 		if times(c.X, "a calendar") {

@@ -167,7 +167,7 @@ sql: |
 
 A donut with the total in the middle; names and shares in the legend.
 Slices keep the colour of their value across charts. Use it for few
-categories (up to 8; more share one grey). For more, keep the largest
+categories (up to 8; small slices vanish past that). For more, keep the largest
 seven and sum the rest:
 
 ```sql
@@ -260,9 +260,13 @@ a DATE (`TRUNC(t)`), not text. Several rows on one day are summed.
 
 ## Colours
 
-Colours come from a fixed 8-slot palette with separate light and dark
-steps. The colour follows the **value**, not its rank, so status 300 has
-the same colour on every chart; past 8 values, the rest share a grey.
+Colours come from a fixed 32-slot palette with separate light and dark
+steps. The colour follows the **value**, not its rank: a hash of the value
+picks the slot, so status 300 keeps its colour across reloads and charts.
+When two values on one chart pick the same slot, one of them moves to the
+next free slot, so its colour can depend on which other values are there.
+Past 32 values, the rest share a grey. With that many colours some look
+alike: the legend and the tooltip tell them apart.
 Heatmaps and calendars use one blue ramp.
 
 ## Checking a chart
@@ -308,14 +312,14 @@ The checks:
 | --- | --- |
 | all | no rows; result cut off at the row cap |
 | `stat`, `kv` | more than one row |
-| `bar`, `line` | `y` not a number; `x` repeats without `color`; more than 8 `color` values; more than 60 bars; line with time `x` out of order |
+| `bar`, `line` | `y` not a number; `x` repeats without `color`; more than 32 `color` values; more than 60 bars; line with time `x` out of order |
 | `timeline` | `x` or `x_end` not a date or time; more than 40 lanes |
 | `scatter` | `x` mixed or neither numbers nor times; `y` not a number |
 | `heatmap` | `value` not a number; repeated cells; more than 60 columns |
 | `pie` | more than 8 slices; negative or non-number sizes |
 | `sankey` | `value` not a number; rows to the same state; transitions that close a cycle |
 | `boxplot` | one row per group (aggregated); fewer than about 5 values per group |
-| `histogram` | `x` not a number; fewer than 20 rows; more than 8 `color` values |
+| `histogram` | `x` not a number; fewer than 20 rows; more than 32 `color` values |
 | `calendar` | `x` not a date; `value` not a number; repeated days |
 
 The gallery queries pass all checks; the integration tests keep it so.
