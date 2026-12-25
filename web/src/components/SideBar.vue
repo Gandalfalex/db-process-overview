@@ -33,8 +33,8 @@ onUnmounted(() => document.removeEventListener("keydown", focusOnSlash));
     <div class="nav-top">
       <RouterLink class="brand" to="/">runbook</RouterLink>
       <template v-if="app.desktop">
-        <button type="button" aria-label="Back" title="Back  ⌘[" @click="router.back()">‹</button>
-        <button type="button" aria-label="Forward" title="Forward  ⌘]" @click="router.forward()">›</button>
+        <button type="button" class="l-btn" aria-label="Back" title="Back  ⌘[" @click="router.back()">‹</button>
+        <button type="button" class="l-btn" aria-label="Forward" title="Forward  ⌘]" @click="router.forward()">›</button>
       </template>
     </div>
     <input ref="input" v-model="text" type="search" class="nav-search" placeholder="Search queries  /"

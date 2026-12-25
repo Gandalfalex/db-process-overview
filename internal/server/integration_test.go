@@ -3,7 +3,6 @@
 package server
 
 import (
-	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -73,8 +72,8 @@ func TestShopEndToEnd(t *testing.T) {
 	}
 }
 
-// Every query of the chart gallery runs on the dev data and draws the
-// chart it asks for (no fallback to a table).
+// Every query of the chart gallery, the reference, runs on the dev data and
+// draws the chart it asks for: no fallback to a table, and no advice.
 func TestGalleryEndToEnd(t *testing.T) {
 	dsn := os.Getenv("RUNBOOK_TEST_DSN")
 	if dsn == "" {
@@ -97,35 +96,20 @@ func TestGalleryEndToEnd(t *testing.T) {
 	order := out["rows"].([]any)[0].([]any)[0].(string)
 
 	for _, q := range set.Project("gallery").Queries {
-		body := "{}"
+		params := map[string]string{}
 		if q.Param("order_id") != nil {
-			body = `{"params":{"order_id":"` + order + `"}}`
+			params["order_id"] = order
 		}
-		code, out := do(t, h, "POST", "/api/projects/gallery/queries/"+q.ID+"/run", body)
-		if code != 200 {
-			t.Errorf("%s: %d %v", q.ID, code, out["error"])
+		res, rerr := h.Run(t.Context(), set.Project("gallery"), q, params, RunOptions{Advice: true})
+		if rerr != nil {
+			t.Errorf("%s: %s", q.ID, rerr.Msg)
 			continue
 		}
-		if typ := out["chart"].(map[string]any)["type"]; typ != q.Chart || out["warnings"] != nil {
-			t.Errorf("%s: chart %v, warnings %v", q.ID, typ, out["warnings"])
+		if res.Chart.Type != q.Chart || len(res.Warnings)+len(res.Advice) > 0 {
+			t.Errorf("%s: chart %s, warnings %v, advice %v", q.ID, res.Chart.Type, res.Warnings, res.Advice)
 		}
-		if len(out["rows"].([]any)) == 0 {
+		if len(res.Rows) == 0 {
 			t.Errorf("%s: no rows on the demo data", q.ID)
-		}
-		// the gallery is the reference: no chart advice either
-		var names []string
-		for _, c := range out["columns"].([]any) {
-			names = append(names, c.(map[string]any)["name"].(string))
-		}
-		var rows [][]any
-		for _, r := range out["rows"].([]any) {
-			rows = append(rows, r.([]any))
-		}
-		b, _ := json.Marshal(out["chart"])
-		var c project.Chart
-		json.Unmarshal(b, &c)
-		if adv := project.Advice(c, names, rows); len(adv) > 0 {
-			t.Errorf("%s: advice %v", q.ID, adv)
 		}
 	}
 }

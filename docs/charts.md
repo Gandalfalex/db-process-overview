@@ -132,7 +132,8 @@ y: [STARTED, FINISHED, FAILED]
 
 A time axis when `x` holds DATE or TIMESTAMP values (points are spaced by
 time), else categories. With more than 60 points a zoom bar appears.
-`color` draws one line per value, like bar. `ORDER BY x`.
+`color` draws one line per value, like bar. Times are drawn
+in order, whatever order the rows have; order other `x` values in SQL.
 
 Use DATE values for `x`, not `TO_CHAR(...)`: text gives evenly spaced
 categories, which hides missing hours. To bucket by hour: `TRUNC(timeean, 'HH24')`.
@@ -433,8 +434,10 @@ START       RECEIVED  303
 `runbook run project/query [param=value ...]` runs one query the way the
 pages do (same parameter checks, row cap and chart fitting) and prints the
 columns with their types, the chart as it will be drawn, `warning:` lines
-(the chart falls back to a table; exit status 1) and `advice:` lines (it
-draws, but likely misleads). Flags: `-dir` (projects folder), `-env`
+(the chart falls back to a table, rows were cut off at the row cap, or the
+link column is missing) and `advice:` lines (it draws, but likely
+misleads). The exit status is 1 when the run fails or the chart falls back
+to a table. Flags: `-dir` (projects folder), `-env`
 (`.env` file), `-ds` (data source), `-rows` (rows to print), `-json` (the
 API result with an `advice` list).
 
@@ -449,21 +452,21 @@ The checks:
 
 | Chart | Advice when |
 | --- | --- |
-| all | no rows; result cut off at the row cap |
+| all | no rows; more than 32 `color` values |
 | `stat`, `kv` | more than one row |
-| `bar`, `line` | `y` not a number; `x` repeats without `color`; more than 32 `color` values; more than 60 bars; line with time `x` out of order |
+| `bar`, `line` | `y` not a number; `x` repeats without `color`; more than 60 bars |
 | `timeline` | `x` or `x_end` not a date or time; more than 40 lanes |
 | `scatter` | `x` mixed or neither numbers nor times; `y` not a number |
 | `heatmap` | `value` not a number; repeated cells; more than 60 columns |
 | `pie` | more than 8 slices; negative or non-number sizes |
 | `sankey` | `value` not a number; rows to the same state; transitions that close a cycle |
 | `boxplot` | one row per group (aggregated); fewer than about 5 values per group |
-| `histogram` | `x` not a number; fewer than 20 rows; more than 32 `color` values |
+| `histogram` | `x` not a number; fewer than 20 rows |
 | `calendar` | `x` not a date; `value` not a number; repeated days |
-| `treemap` | negative or non-number sizes; more than 100 boxes; more than 32 `color` values |
+| `treemap` | negative or non-number sizes; more than 100 boxes |
 | `gauge` | more than one row; number outside the scale |
 | `graph` | `value` not a number; more than 60 nodes |
-| `candlestick` | columns not in the order open, high, low, close; `x` repeats or out of order |
+| `candlestick` | columns not in the order open, high, low, close; `x` repeats |
 | `line` columns, `marks` | line not a number; `x` mark whose category or time is not on the axis |
 
 The gallery queries pass all checks; the integration tests keep it so.

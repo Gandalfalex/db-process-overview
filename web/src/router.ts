@@ -2,7 +2,7 @@ import { ref } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import { message } from "./api";
 import { loadApp } from "./store";
-import { mayLeave } from "./unsaved";
+import { markSaved, mayLeave } from "./unsaved";
 import BoardView from "./views/BoardView.vue";
 import HomeView from "./views/HomeView.vue";
 import NotFound from "./views/NotFound.vue";
@@ -50,4 +50,8 @@ router.beforeEach(async (to, from) => {
   } catch (e) {
     loadError.value = message(e);
   }
+});
+
+router.afterEach((to, from, failure) => {
+  if (!failure && to.path !== from.path) markSaved();
 });

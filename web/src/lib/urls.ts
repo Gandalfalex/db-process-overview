@@ -1,6 +1,7 @@
 import type { LocationQuery } from "vue-router";
-import type { Link, Project, Query, RunResult } from "../types";
-import { dayKey, p2, toTime } from "./time";
+import type { Link, Project, Query, RunResult, Values } from "../types";
+import { lookup, same } from "./params";
+import { dayKey, hhmm, toTime } from "./time";
 
 // The addresses of the pages. They go into tickets, so they stay as they
 // are: /q/{project}/{query}?params runs a query.
@@ -15,8 +16,6 @@ export const layoutPath = (p: string, page = "") => `/layout/${e(p)}` + (page &&
 export const overviewPath = (p: string) => "/overview/" + e(p);
 export const sourcesPath = (p: string) => "/sources/" + e(p);
 
-export type Values = Record<string, string>;
-
 /** Adds values as the query string, sorted, so equal runs have equal addresses. */
 export function withValues(path: string, values: Values, hash = "") {
   const s = new URLSearchParams(Object.entries(values).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))).toString();
@@ -29,19 +28,18 @@ export function runPath(p: Project, query: string, params: Values, datasource: s
   return withValues(queryPath(p.name, query), values);
 }
 
-/** The address's values, without the data source and the refresh switch. */
-export function paramsOf(q: LocationQuery): Values {
-  const out: Values = {};
-  for (const [k, v] of Object.entries(q)) {
-    if (k !== "datasource" && k !== "refresh") out[k] = (Array.isArray(v) ? v[0] : v) ?? "";
-  }
-  return out;
-}
+const first = (v: LocationQuery[string]) => (Array.isArray(v) ? v[0] : v) ?? "";
+export const datasourceOf = (q: LocationQuery) => first(q.datasource);
 
-export function datasourceOf(q: LocationQuery) {
-  const v = q.datasource;
-  return (Array.isArray(v) ? v[0] : v) ?? "";
-}
+/** The address's values, without the data source and the refresh switch. */
+export const paramsOf = ({ datasource: _, refresh: __, ...rest }: LocationQuery): Values =>
+  Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, first(v)]));
+
+/** What stays in the address when the named parameters are set anew. */
+const others = (values: Values, datasource: string, ...names: string[]): Values => ({
+  ...(datasource && { datasource }),
+  ...Object.fromEntries(Object.entries(values).filter(([k]) => !names.some((n) => same(k, n)))),
+});
 
 export type LinkFn = (res: RunResult, link: Link, value: string) => string;
 
@@ -56,14 +54,8 @@ export const queryLinks = (p: Project): LinkFn => (res, link, value) =>
  * them all.
  */
 export function boardLinks(p: Project, values: Values, datasource: string, base: string, onPage: string[]): LinkFn {
-  return (_res, link, value) => {
-    const v: Values = datasource ? { datasource } : {};
-    for (const [k, old] of Object.entries(values)) {
-      if (k.toLowerCase() !== link.param.toLowerCase()) v[k] = old;
-    }
-    v[link.param] = value;
-    return withValues(onPage.includes(link.query) ? base : boardPath(p.name), v, "#q-" + link.query);
-  };
+  return (_res, link, value) => withValues(onPage.includes(link.query) ? base : boardPath(p.name),
+    { ...others(values, datasource, link.param), [link.param]: value }, "#q-" + link.query);
 }
 
 /** Picking a time range on a query's chart. */
@@ -80,29 +72,23 @@ export interface RangeNav {
 export function rangeNav(p: Project, q: Query, values: Values, datasource: string, base: string, onPage: Query[]): RangeNav | undefined {
   const range = q.range;
   if (!range) return undefined;
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const takes = (x: Query) => [range.from, range.to].every((n) => x.params.some((par) => same(par.name, n)));
   const type = p.queries.find(takes)?.params.find((par) => same(par.name, range.from))?.type;
-  const rest: Values = datasource ? { datasource } : {};
-  const set: Values = {};
-  for (const [k, v] of Object.entries(values)) {
-    if (same(k, range.from)) set.from = v;
-    else if (same(k, range.to)) set.to = v;
-    else rest[k] = v;
-  }
+  const rest = others(values, datasource, range.from, range.to);
+  const from = lookup(values, range.from), to = lookup(values, range.to);
   const path = onPage.some(takes) ? base : boardPath(p.name);
   // whole minutes and days, so that nothing of what was picked is cut off;
   // a date as "to" means that day is still in
-  const minute = (t: number) => { const d = new Date(t); return `${dayKey(t)}T${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-  const pick = (from: number, to: number) => withValues(path, type === "date"
-    ? { ...rest, [range.from]: dayKey(from), [range.to]: dayKey(to - 1) }
-    : { ...rest, [range.from]: minute(from), [range.to]: minute(Math.ceil(to / 60000) * 60000) });
+  const minute = (t: number) => `${dayKey(t)}T${hhmm(t)}`;
+  const pick = (a: number, b: number) => withValues(path, type === "date"
+    ? { ...rest, [range.from]: dayKey(a), [range.to]: dayKey(b - 1) }
+    : { ...rest, [range.from]: minute(a), [range.to]: minute(Math.ceil(b / 60000) * 60000) });
   let picked: [string, string] | undefined;
-  if (set.from && set.to && !takes(q)) {
-    const to = toTime(set.to);
-    picked = [set.from, type === "date" && to != null ? `${dayKey(to)}T23:59:59` : set.to];
+  if (from && to && !takes(q)) {
+    const day = type === "date" ? toTime(to) : null;
+    picked = [from, day == null ? to : `${dayKey(day)}T23:59:59`];
   }
-  return { pick, picked, clear: set.from || set.to ? withValues(path, rest) : "" };
+  return { pick, picked, clear: from || to ? withValues(path, rest) : "" };
 }
 
 /** Where the query builder goes after saving when a layout editor opened it: only there. */

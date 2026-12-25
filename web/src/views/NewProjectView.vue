@@ -1,51 +1,38 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { api, message } from "../api";
+import { api } from "../api";
 import ConnFields from "../components/ConnFields.vue";
 import FormError from "../components/FormError.vue";
+import { useAttempt } from "../lib/attempt";
 import { queryPath } from "../lib/urls";
 import { useTitle } from "../title";
-import { markSaved, markUnsaved, useUnsaved } from "../unsaved";
+import { markSaved, markUnsaved } from "../unsaved";
 
 useTitle(() => "New project");
-useUnsaved();
 const router = useRouter();
 const form = reactive({ title: "", name: "", datasource: "prod", env: "", conn: { host: "", port: "1521", service: "", user: "" }, password: "" });
 const known = ref<string[]>([]); // variables other projects use
-const error = ref("");
-const busy = ref(false);
+const { error, busy, attempt } = useAttempt();
 const title = ref<HTMLInputElement>();
 
-onMounted(async () => {
+onMounted(() => {
   title.value?.focus();
-  try {
-    known.value = (await api.connections()).map((c) => c.key);
-  } catch (e) {
-    error.value = message(e);
-  }
+  attempt(async () => { known.value = (await api.connections()).map((c) => c.key); });
 });
 
-async function create() {
-  busy.value = true;
-  error.value = "";
-  try {
-    const made = await api.createProject(form);
-    markSaved();
-    if (made.warning) router.push({ path: "/connections", state: { warning: made.warning } });
-    else router.push(queryPath(made.project, made.query));
-  } catch (e) {
-    error.value = message(e);
-  } finally {
-    busy.value = false;
-  }
-}
+const create = () => attempt(async () => {
+  const made = await api.createProject(form);
+  markSaved();
+  if (made.warning) router.push({ path: "/connections", state: { warning: made.warning } });
+  else router.push(queryPath(made.project, made.query));
+});
 </script>
 
 <template>
   <header class="qhead"><h1>New project</h1><p class="muted">Becomes one YAML file. More data sources can be added there later.</p></header>
   <FormError :text="error" />
-  <form class="form" @submit.prevent="create" @input="markUnsaved" @change="markUnsaved">
+  <form class="form" @submit.prevent="create" @input="markUnsaved">
     <fieldset><legend>Project</legend>
       <div class="grid">
         <label class="two">Title<input ref="title" v-model="form.title" required></label>

@@ -17,11 +17,16 @@ test("numbers sort as numbers, NULL last in both directions", () => {
   expect(visibleRows(r, "A1", null)).toEqual([4]);
 });
 
-test("a chart with nothing to draw is a table", () => {
-  const bar = { type: "bar", keys: [], drawn: true, wide: false, marks: [], range: false };
-  expect(viewKind(result([]), bar)).toBe("table");
-  expect(viewKind(result([["1", "a"]]), bar)).toBe("bar");
-  expect(viewKind(result([["1", "a"]], { chart: { type: "stat", y: ["ID"] } }), { ...bar, type: "stat", drawn: false })).toBe("stat");
+test("without rows there is no chart", () => {
+  const chart = { type: "bar" };
+  expect([viewKind(result([], { chart })), viewKind(result([["1", "a"]], { chart }))]).toEqual(["table", "bar"]);
+});
+
+test("times are drawn in order, with their links", () => {
+  const rows = [["2", "2026-01-02"], ["9", null], ["1", "2026-01-01"], ["3", "2026-01-02"]];
+  const d = chartData(result(rows, { chart: { type: "bar", x: "MSG" }, link: { column: "ID", query: "x", param: "id" } }), (_r, _l, v) => v);
+  expect(d.links).toEqual(["1", "2", "3", "9"]);
+  expect(chartData(result([["1", "b"], ["2", "a"]], { chart: { type: "bar", x: "MSG" } }), () => "").rows).toEqual([["1", "b"], ["2", "a"]]);
 });
 
 test("a mark links like its row's cell; NULL does not", () => {

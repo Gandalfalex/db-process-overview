@@ -1,4 +1,4 @@
-// Only the parts of ECharts that lib/charts.ts uses.
+// Only the parts of ECharts that lib/charts uses.
 import {
   BarChart, BoxplotChart, CandlestickChart, CustomChart, GaugeChart, GraphChart, HeatmapChart, LineChart, PieChart, SankeyChart, ScatterChart, TreemapChart,
 } from "echarts/charts";

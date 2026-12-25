@@ -46,11 +46,10 @@ reaches the file.
 ### Projects
 
 **+ New project** in the sidebar asks for a title and the database
-connection (host, port, service, user, password). The connection is tested
-with a small query before anything is written. The project file gets one
-data source (`prod` unless you name it otherwise) and a first query showing
-the connection; the
-connection string goes to `.env`.
+connection (host, port, service, user, password). The project file gets one
+data source (`prod` unless you name it otherwise) and a first query,
+"Connection test", which opens at once and shows whether the connection
+works; the connection string goes to `.env`.
 
 ### Queries
 

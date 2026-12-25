@@ -2,6 +2,7 @@
 // there.
 
 export type Cell = string | null; // numbers come as exact decimal text
+export type Values = Record<string, string>; // of parameters, by name
 
 export interface Param {
   name: string;
@@ -35,7 +36,6 @@ export interface Page {
   id: string;
   title: string;
   description?: string;
-  url: string;
   rows: PanelRef[][];
 }
 
@@ -87,7 +87,7 @@ export interface RunResult {
   project: string;
   query: string;
   datasource: string;
-  params: Record<string, string>;
+  params: Values;
   url: string; // "" when there is no page for it (a draft, a preview)
   columns: Column[];
   rows: Cell[][];
@@ -132,7 +132,7 @@ export interface QueryForm {
   color: string;
   value: string;
   line: string;
-  marks: BuildMark[] | null;
+  marks: BuildMark[];
   range_from: string;
   range_to: string;
   link_column: string;
@@ -148,7 +148,7 @@ export interface BuilderInfo { rev: string; file: string; comments: boolean; par
 export interface FileInfo { file: string; rev: string; project: Project }
 
 export interface DatasourceText { name: string; dsn_env: string; timeout: string; max_rows: string; cache: string }
-export interface SourcesInfo { file: string; rev: string; list: DatasourceText[]; default: string; known: string[] }
+export interface SourcesInfo { file: string; rev: string; comments: boolean; list: DatasourceText[]; default: string; known: string[] }
 
 export interface Conn { host: string; port: string; service: string; user: string }
 export interface Connection { key: string; projects: string[]; set: boolean; fixed: boolean; conn: Conn }

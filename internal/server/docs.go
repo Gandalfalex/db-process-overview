@@ -40,6 +40,7 @@ var (
 	mdLink    = regexp.MustCompile(`href="([a-z0-9-]+|README)\.md(#[^"]*)?"`)
 	outLink   = regexp.MustCompile(`<a href="\.\./[^"]*">(.*?)</a>`)
 	docTitle  = regexp.MustCompile(`(?m)^# (.+)$`)
+	indexLink = regexp.MustCompile(`\[([^\]]+)\]\(([a-z0-9-]+)\.md\)`)
 	docPageRE = regexp.MustCompile(`^[a-z0-9-]+$`)
 )
 
@@ -54,7 +55,7 @@ func (s *Server) docPage(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		file = "README.md"
 	}
-	if name != "" && (!docPageRE.MatchString(name) || name == "README") {
+	if name != "" && !docPageRE.MatchString(name) {
 		writeError(w, http.StatusNotFound, "no such docs page")
 		return
 	}
@@ -85,7 +86,7 @@ func (s *Server) docPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) docPages() []docLink {
 	out := []docLink{{Href: "/docs", Title: "Overview"}}
 	index, _ := fs.ReadFile(s.docs, "README.md")
-	for _, m := range regexp.MustCompile(`\[([^\]]+)\]\(([a-z0-9-]+)\.md\)`).FindAllStringSubmatch(string(index), -1) {
+	for _, m := range indexLink.FindAllStringSubmatch(string(index), -1) {
 		out = append(out, docLink{Href: "/docs/" + m[2], Title: m[1]})
 	}
 	return out

@@ -19,7 +19,7 @@ SINGLE='a "b" \n #c'
 DOUBLE="line1\nq\"uote\\" # comment
 EMPTY=
 `
-	got, err := Parse(strings.NewReader(src))
+	got, err := parse(strings.NewReader(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestParseErrors(t *testing.T) {
 		`A="x" trailing`:    "unexpected",
 		"A-B=oracle://x/y ": "want KEY=VALUE",
 	} {
-		_, err := Parse(strings.NewReader(src))
+		_, err := parse(strings.NewReader(src))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: want %q, got %v", src, want, err)
 		}
@@ -75,12 +75,12 @@ func TestEnvPrecedenceAndReload(t *testing.T) {
 	}
 
 	os.WriteFile(path, []byte("B=changed\n"), 0o600)
-	e.reloadIfChanged()
+	e.Reload()
 	if e.Get("B") != "changed" {
 		t.Errorf("not reloaded: %q", e.Get("B"))
 	}
 	os.WriteFile(path, []byte("B='broken\n"), 0o600)
-	e.reloadIfChanged()
+	e.Reload()
 	if e.Get("B") != "changed" {
 		t.Errorf("broken file should keep the last values: %q", e.Get("B"))
 	}

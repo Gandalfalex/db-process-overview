@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { api, message } from "../api";
+import { api } from "../api";
 import ConnectionForm from "../components/ConnectionForm.vue";
 import FormError from "../components/FormError.vue";
+import { useAttempt } from "../lib/attempt";
 import { useTitle } from "../title";
 import type { Connection } from "../types";
 
@@ -11,23 +12,17 @@ useTitle(() => "Connections");
 const route = useRoute();
 const list = ref<Connection[] | null>(null);
 const saved = ref("");
-const error = ref(typeof history.state?.warning === "string" ? history.state.warning : ""); // from a new project
+const { error, attempt } = useAttempt();
 
-async function load() {
-  try {
-    list.value = await api.connections();
-  } catch (e) {
-    error.value = message(e);
-  }
-}
+const load = () => attempt(async () => { list.value = await api.connections(); });
 onMounted(async () => {
   await load();
+  error.value ||= history.state?.warning ?? ""; // from a new project
   await nextTick();
   if (route.hash) document.getElementById(route.hash.slice(1))?.scrollIntoView();
 });
 function done(key: string) {
   saved.value = key;
-  error.value = "";
   load();
 }
 function failed(text: string) {

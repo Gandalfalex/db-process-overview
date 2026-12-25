@@ -2,9 +2,9 @@
 import type { EChartsType } from "echarts/core";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { chartHeight, chartOption } from "../lib/charts";
+import { drawChart } from "../lib/charts";
 import { echarts } from "../lib/echarts";
-import { canPick, pickedTimes } from "../lib/marks";
+import { pickedTimes } from "../lib/marks";
 import type { ChartData } from "../lib/result";
 import { themeVersion } from "../theme";
 
@@ -18,10 +18,11 @@ let width = 0;
 function draw() {
   const box = el.value!;
   width = box.clientWidth;
-  box.style.height = chartHeight(props.data, width) + "px";
+  const { option, height } = drawChart(props.data, width);
+  box.style.height = height + "px";
   chart?.dispose();
   chart = echarts.init(box, null, { renderer: "svg" });
-  chart.setOption(chartOption(props.data, width));
+  chart.setOption(option);
   chart.on("click", (p: any) => {
     const href = p.data?.row != null && props.data.links?.[p.data.row];
     if (!href) return;
@@ -29,8 +30,8 @@ function draw() {
     if (e?.metaKey || e?.ctrlKey) open(href);
     else router.push(href);
   });
-  if (!props.data.pickable || !canPick(props.data)) return;
-  chart.dispatchAction({ type: "takeGlobalCursor", key: "brush", brushOption: { brushType: "lineX", brushMode: "single", z: 10000 } });
+  if (!props.data.pickable) return;
+  chart.dispatchAction({ type: "takeGlobalCursor", key: "brush", brushOption: { brushType: "lineX", brushMode: "single" } });
   chart.on("brushEnd", (e: any) => {
     const range = e.areas?.[0]?.coordRange;
     if (!range) return; // a click
@@ -57,4 +58,4 @@ onUnmounted(() => {
 });
 </script>
 
-<template><div ref="el" :class="['chart', 'chart-' + data.type]" role="img" :aria-label="`${data.type} chart of the result; the rows are in the table below`"></div></template>
+<template><div ref="el" class="chart" role="img" :aria-label="`${data.type} chart of the result; the rows are in the table below`"></div></template>

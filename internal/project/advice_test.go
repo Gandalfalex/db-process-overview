@@ -18,7 +18,6 @@ func TestAdvice(t *testing.T) {
 		{"bar fine", Chart{Type: ChartBar, X: "S", Y: []string{"N"}}, []string{"S", "N"}, rows([]any{"a", "1"}, []any{"b", "2"}), ""},
 		{"bar repeats", Chart{Type: ChartBar, X: "S", Y: []string{"N"}}, []string{"S", "N"}, rows([]any{"a", "1"}, []any{"a", "2"}), "GROUP BY S"},
 		{"bar text y", Chart{Type: ChartBar, X: "S", Y: []string{"N"}}, []string{"S", "N"}, rows([]any{"a", "12 min"}), `"12 min", not a number`},
-		{"line order", Chart{Type: ChartLine, X: "T", Y: []string{"N"}}, []string{"T", "N"}, rows([]any{"2026-01-02", "1"}, []any{"2026-01-01", "2"}), "ORDER BY T"},
 		{"timeline to_char", Chart{Type: ChartTimeline, X: "T", Y: []string{"L"}}, []string{"T", "L"}, rows([]any{"02.01.2026", "x"}), "not a date"},
 		{"stat rows", Chart{Type: ChartStat, Y: []string{"N"}}, []string{"N"}, rows([]any{"1"}, []any{"2"}), "only the first"},
 		{"pie slices", Chart{Type: ChartPie, X: "S", Y: []string{"N"}}, []string{"S", "N"},

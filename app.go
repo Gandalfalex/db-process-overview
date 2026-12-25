@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,8 +18,6 @@ import (
 
 	"runbook/internal/desktop"
 	"runbook/internal/dotenv"
-	"runbook/internal/exec"
-	"runbook/internal/project"
 	"runbook/internal/server"
 )
 
@@ -117,42 +114,22 @@ func prepareFolder(folder string) error {
 	return errors.Join(err, f.Close())
 }
 
-// workspace is the opened folder: projects/ and .env in it.
-type workspace struct {
-	handler http.Handler
-	close   func()
-}
-
-func openWorkspace(folder string, edit bool, cacheRows int, log *slog.Logger, more ...server.Option) (*workspace, error) {
+// openFolder opens projects/ and .env in folder.
+func (d *desk) openFolder(folder string) (*workspace, error) {
 	// projects may be a link to a Git checkout
 	dir, err := filepath.EvalSymlinks(filepath.Join(folder, "projects"))
 	if err != nil {
 		return nil, err
 	}
-	env, err := dotenv.Load(filepath.Join(folder, ".env"), false, log)
+	env, err := dotenv.Load(filepath.Join(folder, ".env"), false, d.log)
 	if err != nil {
 		return nil, err
 	}
-	newStore := project.NewStore
-	if edit {
-		newStore = project.NewStoreOrEmpty // the builder can fill it
-	}
-	store, err := newStore(dir, log)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go store.Watch(ctx, 2*time.Second)
-	go env.Watch(ctx, 2*time.Second)
-	ora := exec.NewOracle()
-	opts := append(more, server.WithEdit(edit), server.WithEnv(env.Get), server.WithDesktop(), server.WithDocs(docs()))
-	if edit {
-		opts = append(opts, server.WithBuilder(server.Files{Dir: dir, Reload: store.Reload, SetEnv: env.Set, FromEnv: env.FromProcess}))
-	}
-	return &workspace{
-		handler: server.New(store.Get, exec.NewCache(ora, cacheRows), log, opts...),
-		close:   func() { cancel(); ora.Close() },
-	}, nil
+	return openWorkspace(dir, env, d.edit, d.cacheRows, d.log, server.WithEdit(d.edit), server.WithDesktop(),
+		server.WithSettings(server.Settings{
+			Folder: folder, Default: d.home, Fixed: d.fixed, Change: d.change,
+			Choose: func() string { return desktop.ChooseFolder(folder) }, Show: desktop.ShowFolder,
+		}))
 }
 
 // onlyHost refuses requests addressed to another name, so a website whose
@@ -198,10 +175,7 @@ func (d *desk) use(folder string) error {
 			return err
 		}
 	}
-	ws, err := openWorkspace(folder, d.edit, d.cacheRows, d.log, server.WithSettings(server.Settings{
-		Folder: folder, Default: d.home, Fixed: d.fixed, Change: d.change,
-		Choose: func() string { return desktop.ChooseFolder(folder) }, Show: desktop.ShowFolder,
-	}))
+	ws, err := d.openFolder(folder)
 	if err != nil {
 		return err
 	}

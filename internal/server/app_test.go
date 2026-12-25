@@ -37,7 +37,7 @@ func TestAppInfo(t *testing.T) {
 	if shop.Name != "shop" || shop.Pages[0].ID != "stuck-orders" || shop.Pages[0].Rows[0][0].Width != 2 || len(shop.Dashboard) != 3 {
 		t.Errorf("%+v", shop)
 	}
-	i := slices.IndexFunc(a.Charts, func(c chartJSON) bool { return c.Type == project.ChartTimeline })
+	i := slices.IndexFunc(a.Charts, func(c project.ChartType) bool { return c.Name == project.ChartTimeline })
 	if c := a.Charts[i]; !c.Drawn || !c.Wide || !slices.Contains(c.Keys, "x_end") {
 		t.Errorf("%+v", c)
 	}
@@ -64,7 +64,7 @@ func TestAppFolders(t *testing.T) {
 
 func TestFrontend(t *testing.T) {
 	ui := fstest.MapFS{"index.html": {Data: []byte("<html>app")}, "assets/app-1a2b.js": {Data: []byte("js")}}
-	h := setup(t, &fakeExec{}, WithUI(ui))
+	h := setup(t, &fakeExec{}, func(s *Server) { s.ui = ui })
 	for path, want := range map[string]struct {
 		code        int
 		body, cache string
@@ -75,8 +75,8 @@ func TestFrontend(t *testing.T) {
 		"/assets/app-1a2b.js":    {200, "js", "public, max-age=31536000, immutable"},
 		"/assets/old.js":         {404, "", ""}, // not index.html as a script
 		"/assets":                {200, "<html>app", "no-cache"},
-		"/api/nope":              {404, `"error"`, ""},
-		"/api/projects/shop/pag": {404, `"error"`, ""},
+		"/api/nope":              {404, `"error"`, "no-store"},
+		"/api/projects/shop/pag": {404, `"error"`, "no-store"},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
@@ -84,7 +84,7 @@ func TestFrontend(t *testing.T) {
 			t.Errorf("%s: %d %q %q", path, rec.Code, rec.Header().Get("Cache-Control"), rec.Body)
 		}
 	}
-	if code, body := get(setup(t, &fakeExec{}, WithUI(fstest.MapFS{})), "/"); code != 503 || !strings.Contains(body, "make ui") {
+	if code, body := get(setup(t, &fakeExec{}, func(s *Server) { s.ui = fstest.MapFS{} }), "/"); code != 503 || !strings.Contains(body, "make ui") {
 		t.Errorf("without a build: %d %s", code, body)
 	}
 }

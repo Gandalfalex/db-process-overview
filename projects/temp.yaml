@@ -1,0 +1,17 @@
+project: temp
+title: Temp
+datasources:
+  prod: { dsn_env: SHOP_PROD_DSN }
+default_datasource: prod
+
+queries:
+  connection-test:
+    title: Connection test
+    description: Shows which database and user this project runs on.
+    chart: kv
+    sql: |
+      SELECT SYS_CONTEXT('USERENV', 'DB_NAME') AS database_name,
+             SYS_CONTEXT('USERENV', 'SERVICE_NAME') AS service_name,
+             USER AS user_name,
+             TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS') AS database_time
+      FROM dual

@@ -33,3 +33,12 @@ export const findProject = (name: string) => projects.value.find((p) => p.name =
 
 export const chartType = (type: string): ChartType =>
   app.value.charts.find((c) => c.type === type) ?? { type, keys: [], drawn: false, wide: false, marks: [], range: false };
+
+/** Why an address leads nowhere, or "". */
+export function lost(project: string, query?: string, page?: string) {
+  const p = findProject(project);
+  if (!p) return `unknown project ${project}`;
+  if (query && !p.queries.some((q) => q.id === query)) return `project ${project} has no query ${query}`;
+  if (page && !p.pages?.some((x) => x.id === page)) return `project ${project} has no page ${page}`;
+  return "";
+}

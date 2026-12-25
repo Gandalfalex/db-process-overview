@@ -4,17 +4,10 @@
 
 | Command | Does |
 | --- | --- |
-| `runbook app [-folder dir] [-edit=false]` | the desktop app, see [the app](app.md) |
+| `runbook app [-folder dir] [-edit=false] [-cache-rows n]` | the desktop app, see [the app](app.md) |
 | `runbook serve [-addr 127.0.0.1:8080] [-dir projects] [-env .env] [-edit] [-cache-rows n]` | the pages in a browser |
 | `runbook check [-dir projects] [-env .env]` | load every project file, report problems and which connections are set |
 | `runbook run [-dir projects] [-env .env] [-ds name] [-rows 10] [-json] project/query [param=value ...]` | run one query in the terminal, see [Checking a chart](charts.md#checking-a-chart) |
-
-```sh
-make build                                  # needs Go and Node.js
-./runbook check                             # validate projects/
-cp .env.example .env && chmod 600 .env      # fill in the connection strings
-./runbook serve -dir projects               # add -edit to allow drafts
-```
 
 `serve` listens on 127.0.0.1:8080. There is no login: with `-addr :8080`
 everyone who can reach the machine can run the queries. Put it behind an
@@ -33,7 +26,7 @@ curl -s -X POST localhost:8080/api/projects/shop/queries/transfer-prot/run \
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/projects` | projects with their queries and parameters (no connection strings) |
-| `POST /api/projects/{p}/queries/{q}/run` | body `{"params":{…},"datasource":"…","refresh":false}`; returns columns, rows, truncated, duration_ms, cached, fetched_at, chart, link, url, warnings |
+| `POST /api/projects/{p}/queries/{q}/run` | body `{"params":{…},"datasource":"…","refresh":false}`; returns columns, rows, truncated, duration_ms, cached, fetched_at, chart, link, url, warnings. A query pinned to a data source runs on that one |
 | `GET /api/projects/{p}/queries/{q}/sql` | the statement, and its parts with the bind variables marked |
 | `GET /api/runs/{token}` | the result of a run started with `"async":true` that was not done at once; 202 with the token while it still runs |
 | `POST /api/runs/{token}/cancel` | stop that run (same-origin) |
@@ -69,7 +62,7 @@ The real protection is a read-only database user: create one with
 - Values only ever go in as bind variables.
 - Each run is its own `SET TRANSACTION READ ONLY`, with the session time
   zone set, a timeout and the row cap.
-- Drafts and every builder action accept only POSTs from runbook's own
-  pages; see [Drafts](using.md#drafts).
+- Drafts, every builder action and changes to the settings accept only
+  requests from runbook's own pages; see [Drafts](using.md#drafts).
 - The desktop app's server listens on 127.0.0.1 only and refuses requests
   for other host names (DNS rebinding).

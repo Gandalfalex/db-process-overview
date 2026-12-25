@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,10 +22,8 @@ const (
 	TypeDatetime = "datetime"
 )
 
-var paramTypes = []string{TypeString, TypeInt, TypeNumber, TypeDate, TypeDatetime}
-
 // ParamTypes lists the param types.
-func ParamTypes() []string { return slices.Clone(paramTypes) }
+var ParamTypes = []string{TypeString, TypeInt, TypeNumber, TypeDate, TypeDatetime}
 
 // Zone is the time zone dates and times are entered and shown in.
 var Zone = mustZone("Europe/Berlin")
@@ -44,13 +41,12 @@ func (p *Param) validate() []error {
 	if p.Type == "" {
 		p.Type = TypeString
 	}
-	if !slices.Contains(paramTypes, p.Type) {
-		errs = append(errs, fmt.Errorf("unknown type %q (%s)", p.Type, strings.Join(paramTypes, ", ")))
-		return errs
+	if !slices.Contains(ParamTypes, p.Type) {
+		return append(errs, fmt.Errorf("unknown type %q (%s)", p.Type, strings.Join(ParamTypes, ", ")))
 	}
 	if p.Pattern != "" {
 		if _, err := regexp.Compile(anchored(p.Pattern)); err != nil {
-			errs = append(errs, fmt.Errorf("pattern: %w", err))
+			return append(errs, fmt.Errorf("pattern: %w", err)) // the values cannot be checked
 		}
 	}
 	if p.Default != nil {
@@ -62,7 +58,7 @@ func (p *Param) validate() []error {
 		}
 	}
 	for _, o := range p.Options {
-		if _, err := p.convert(o); err != nil {
+		if _, err := p.Convert(o); err != nil {
 			errs = append(errs, fmt.Errorf("option %q: %w", o, err))
 		}
 	}
@@ -80,10 +76,6 @@ func (p *Param) Convert(raw string) (any, error) {
 	if p.Pattern != "" && !regexp.MustCompile(anchored(p.Pattern)).MatchString(raw) {
 		return nil, fmt.Errorf("does not match %s", p.Pattern)
 	}
-	return p.convert(raw)
-}
-
-func (p *Param) convert(raw string) (any, error) {
 	switch p.Type {
 	case TypeInt:
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -92,8 +84,8 @@ func (p *Param) convert(raw string) (any, error) {
 		}
 		return n, nil
 	case TypeNumber:
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		f, ok := parseNumber(raw)
+		if !ok {
 			return nil, errors.New("must be a number")
 		}
 		return f, nil
@@ -191,5 +183,3 @@ func lookupFold(m map[string]string, key string) string {
 	}
 	return ""
 }
-
-func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

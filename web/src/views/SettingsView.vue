@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { api, message } from "../api";
+import { api } from "../api";
 import FormError from "../components/FormError.vue";
+import { useAttempt } from "../lib/attempt";
 import { loadApp } from "../store";
 import { useTitle } from "../title";
 import type { SettingsInfo } from "../types";
@@ -9,39 +10,31 @@ import type { SettingsInfo } from "../types";
 useTitle(() => "Settings");
 const info = ref<SettingsInfo | null>(null);
 const typed = ref("");
-const error = ref("");
+const { error, attempt } = useAttempt();
 
 async function load() {
   info.value = await api.settings();
   typed.value = info.value.folder;
 }
-/** Runs a step; one that switched the folder is followed by the new folder's data. */
-async function attempt(step: () => Promise<unknown>) {
-  error.value = "";
-  try {
-    await step();
-  } catch (e) {
-    error.value = message(e);
-  }
-}
-const use = (change: () => Promise<void>) => attempt(async () => {
+/** Switches the folder, and shows the data of the new one. */
+async function use(change: () => Promise<void>) {
   await change();
   await loadApp();
   await load();
-});
-const choose = () => attempt(async () => {
+}
+async function choose() {
   const { folder } = await api.chooseFolder();
   if (!folder) return; // cancelled
   typed.value = folder;
   await use(() => api.useFolder(folder));
-});
+}
 onMounted(() => attempt(load));
 </script>
 
 <template>
   <header class="qhead"><h1>Settings</h1></header>
   <FormError :text="error" />
-  <form v-if="info" class="form" @submit.prevent="use(() => api.useFolder(typed))">
+  <form v-if="info" class="form" @submit.prevent="attempt(() => use(() => api.useFolder(typed)))">
     <fieldset><legend>Folder</legend>
       <p class="muted first">Holds <code>projects/</code> with the YAML files and <code>.env</code> with the connections. What is missing is created. Switching moves nothing.</p>
       <template v-if="info.fixed">
@@ -55,8 +48,8 @@ onMounted(() => attempt(load));
       <div class="b-actions inside">
         <template v-if="!info.fixed">
           <button class="main">Use this path</button>
-          <button type="button" @click="choose">Choose…</button>
-          <button v-if="info.folder !== info.default" type="button" @click="use(api.useDefaultFolder)">Use default</button>
+          <button type="button" @click="attempt(choose)">Choose…</button>
+          <button v-if="info.folder !== info.default" type="button" @click="attempt(() => use(api.useDefaultFolder))">Use default</button>
         </template>
         <button type="button" @click="attempt(api.showFolder)">Show in Finder</button>
       </div>

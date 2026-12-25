@@ -1,9 +1,7 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 
@@ -19,11 +17,12 @@ func (s *Server) sourcesRoutes() {
 }
 
 type sourcesResponse struct {
-	File    string                   `json:"file"`
-	Rev     string                   `json:"rev"`
-	List    []project.DatasourceText `json:"list"`
-	Default string                   `json:"default"`
-	Known   []string                 `json:"known"` // variables in use, to share a connection
+	File     string                   `json:"file"`
+	Rev      string                   `json:"rev"`
+	Comments bool                     `json:"comments"` // the section holds comments, which saving drops
+	List     []project.DatasourceText `json:"list"`
+	Default  string                   `json:"default"`
+	Known    []string                 `json:"known"` // variables in use, to share a connection
 }
 
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
@@ -31,18 +30,17 @@ func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
+	p, src, ok := s.openFile(w, p)
+	if !ok {
 		return
 	}
 	list, err := project.Datasources(src)
 	if err != nil {
-		s.refuse(w, p, http.StatusInternalServerError, err)
+		refuse(w, p.File, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, sourcesResponse{File: p.File, Rev: revision(src), List: list, Default: p.DefaultDatasource, Known: envKeys(s.projects())})
+	writeJSON(w, http.StatusOK, sourcesResponse{File: p.File, Rev: revision(src), Comments: project.HasComments(src, "datasources"),
+		List: list, Default: p.DefaultDatasource, Known: envKeys(s.projects())})
 }
 
 type saveSourcesRequest struct {
@@ -72,12 +70,16 @@ func (s *Server) saveSources(w http.ResponseWriter, r *http.Request) {
 	newKey := ""
 	if name := strings.TrimSpace(req.NewName); name != "" {
 		if slices.ContainsFunc(list, func(d project.DatasourceText) bool { return d.Name == name }) {
-			writeError(w, http.StatusUnprocessableEntity, "%s", fmt.Sprintf("there is a data source %s already", name))
+			writeError(w, http.StatusUnprocessableEntity, "there is a data source %s already", name)
 			return
 		}
 		env := req.NewEnv
 		if env == "" {
-			env = envName(p.Name + "_" + name + "_DSN")
+			var err error
+			if env, err = s.newEnvKey(p.Name, name); err != nil {
+				refuse(w, p.File, err)
+				return
+			}
 			newKey = env
 		}
 		list = append(list, project.DatasourceText{Name: name, DSNEnv: env})
@@ -86,9 +88,8 @@ func (s *Server) saveSources(w http.ResponseWriter, r *http.Request) {
 	if len(list) == 1 {
 		def = list[0].Name
 	}
-	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
-		out, _, err := project.SetDatasources(p.File, src, list, def)
-		return out, err
+	ok = s.changeFile(w, p, req.Rev, func(p *project.Project, src []byte) ([]byte, error) {
+		return project.SetDatasources(p.File, src, list, def)
 	})
 	if !ok {
 		return

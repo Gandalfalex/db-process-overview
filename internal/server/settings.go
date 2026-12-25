@@ -23,7 +23,6 @@ type settingsResponse struct {
 
 func (s *Server) settingsRoutes() {
 	s.mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, settingsResponse{Folder: s.settings.Folder, Default: s.settings.Default, Fixed: s.settings.Fixed})
 	})
 	s.mux.HandleFunc("POST /api/settings/show", s.own(func(w http.ResponseWriter, _ *http.Request) {

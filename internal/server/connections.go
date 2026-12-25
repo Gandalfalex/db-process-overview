@@ -78,6 +78,17 @@ func envKeys(set *project.Set) []string {
 	return out
 }
 
+// newEnvKey names the variable of a data source's own connection. Two names
+// can come out the same (a-b and a_b); the second must not take over the
+// connection of the first.
+func (s *Server) newEnvKey(project, datasource string) (string, error) {
+	key := envName(project + "_" + datasource + "_DSN")
+	if slices.Contains(envKeys(s.projects()), key) {
+		return "", fmt.Errorf("the variable %s is in use already: share that connection, or choose another name", key)
+	}
+	return key, nil
+}
+
 type createProjectRequest struct {
 	Title      string   `json:"title"`
 	Name       string   `json:"name"`
@@ -100,42 +111,40 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Conn.trim()
 	title, name, datasource := strings.TrimSpace(f.Title), strings.TrimSpace(f.Name), strings.TrimSpace(f.Datasource)
-	fail := func(msg string) { writeError(w, http.StatusUnprocessableEntity, "%s", msg) }
 	if name == "" {
 		name = slug(title)
 	}
 	if name == "" {
-		fail("the project needs a title")
+		writeError(w, http.StatusUnprocessableEntity, "the project needs a title")
 		return
 	}
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	if s.projects().Project(name) != nil {
-		fail(fmt.Sprintf("there is a project %s already", name))
+		writeError(w, http.StatusUnprocessableEntity, "there is a project %s already", name)
 		return
 	}
-	key := f.Env
-	if key == "" { // a connection of its own
-		key = envName(name + "_" + datasource + "_DSN")
-	}
 	path := filepath.Join(s.files.Dir, name+".yaml")
+	key, dsn := f.Env, ""
+	var err error
+	if key == "" { // a connection of its own
+		if key, err = s.newEnvKey(name, datasource); err == nil && !(f.Conn.empty() && f.Password == "") {
+			dsn, err = f.Conn.dsn(f.Password)
+		}
+		if err != nil {
+			refuse(w, path, err)
+			return
+		}
+	}
 	if title == "" {
 		title = name
 	}
 	src, err := project.NewProjectFile(path, name, title, datasource, key)
+	if err == nil {
+		err = project.WriteFile(path, src, true)
+	}
 	if err != nil {
-		fail(strings.ReplaceAll(err.Error(), path+": ", ""))
-		return
-	}
-	dsn := ""
-	if f.Env == "" && !(f.Conn.empty() && f.Password == "") {
-		if dsn, err = f.Conn.dsn(f.Password); err != nil {
-			fail(err.Error())
-			return
-		}
-	}
-	if err := project.WriteFile(path, src, true); err != nil {
-		fail(err.Error())
+		refuse(w, path, err)
 		return
 	}
 	s.files.Reload()
@@ -172,7 +181,6 @@ func (s *Server) listConnections(w http.ResponseWriter, _ *http.Request) {
 		}
 		out = append(out, c)
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
 }
 

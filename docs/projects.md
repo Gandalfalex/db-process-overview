@@ -13,7 +13,7 @@ write these files for you; this page is the reference for both.
 ## A whole file
 
 ```yaml
-project: shop                     # the name in URLs: lower case, digits, -
+project: shop                     # the name in URLs: lower case, digits, - and _
 title: Shop transfers             # shown in the sidebar
 
 datasources:
@@ -54,8 +54,8 @@ queries:
 | `cache` | how long a result is reused (`0s`: never) | `2m` |
 
 `default_datasource` names the one used unless a query or the form above
-the results picks another. A query can be pinned to one with
-`datasource: test`.
+the results picks another. A query pinned to one with
+`datasource: test` always runs on that one.
 
 ## Queries
 
@@ -73,7 +73,7 @@ the results picks another. A query can be pinned to one with
 | `max_rows`, `cache` | override the data source's |
 
 The query id (the key under `queries`) is its URL: lower case letters,
-digits and `-`.
+digits, `-` and `_`.
 
 ### Parameters
 
@@ -88,11 +88,14 @@ params:
 | Key | Meaning |
 | --- | --- |
 | `type` | `string`, `int`, `number`, `date` (YYYY-MM-DD), `datetime` (YYYY-MM-DD HH:MM, also the `T` form and RFC 3339) |
-| `required` | the query does not run without it |
+| `required` | the query does not run without it; excludes `default` |
 | `default` | filled in when the form opens; dashboards run with it |
 | `label` | the field's label instead of its name |
 | `options` | a drop-down instead of a text field |
 | `pattern` | a regular expression the whole value must match |
+
+`datasource` and `refresh` cannot be parameter names: the addresses use
+them.
 
 Dates and times are Europe/Berlin; the database session runs in that zone
 too. An empty optional parameter binds NULL, so
@@ -130,8 +133,8 @@ dashboard: [open-orders, avg-lead-time, outcome-per-day]
 ```
 
 The queries shown for this project on the main page, in this order. They
-run with their default parameters, so each needs a default for every
-required parameter (the loader checks).
+run with their default parameters, so none may have a `required` one (the
+loader checks).
 
 ## What the loader checks
 
@@ -142,9 +145,10 @@ version stays active, and the log says what is wrong. It checks:
 - SQL that is not exactly one SELECT or WITH: `FOR UPDATE`, `INTO`, PL/SQL
   blocks, several statements
 - `:binds` without a parameter, parameters the SQL does not use
-- defaults and options that don't parse as the parameter's type
-- dashboard queries that don't exist, are listed twice or need a
-  parameter without a default
+- defaults and options that don't parse as the parameter's type or don't
+  match its pattern
+- dashboard queries that don't exist, are listed twice or have a
+  `required` parameter
 - pages with unknown or repeated queries, empty rows, more than 6 shares
   in a row
 - unknown chart types, chart keys the chart does not use (`value` on a

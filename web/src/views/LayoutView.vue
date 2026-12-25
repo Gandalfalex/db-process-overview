@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, ApiError, message } from "../api";
+import { api } from "../api";
 import FormError from "../components/FormError.vue";
+import ProjectCrumb from "../components/ProjectCrumb.vue";
+import { useAttempt } from "../lib/attempt";
 import { add, drop, MAX_WIDTH, moveBy, rowWidth, tidy, type Place, type Target } from "../lib/layout";
 import { boardPath, buildPath, layoutPath, overviewPath, pagePath } from "../lib/urls";
+import { lost } from "../store";
 import { useTitle } from "../title";
 import type { FileInfo, PanelRef, Query } from "../types";
-import { markSaved, markUnsaved, useUnsaved } from "../unsaved";
+import { markSaved, markUnsaved } from "../unsaved";
 import NotFound from "./NotFound.vue";
 
 // Arranges a project's queries on a page, in rows of panels drawn as wide
 // as they will be, or in one list for the main page (overview).
 const props = defineProps<{ project: string; page?: string; overview?: boolean }>();
 const route = useRoute(), router = useRouter();
-useUnsaved();
 
 const isNew = computed(() => !props.page && !props.overview);
 const info = ref<FileInfo | null>(null);
@@ -22,8 +24,8 @@ const p = computed(() => info.value!.project);
 const fields = reactive({ id: "", title: "", description: "" });
 const rows = ref<PanelRef[][]>([]);
 const savedTitle = ref("");
-const error = ref("");
-const lost = ref("");
+const { error, busy, attempt } = useAttempt(info);
+const missing = computed(() => lost(props.project, undefined, props.page));
 const titleInput = ref<HTMLInputElement>();
 useTitle(() => `${props.overview ? "Arrange the overview" : isNew.value ? "New page" : "Edit page " + props.page} · ${props.project}`);
 
@@ -31,18 +33,10 @@ const here = props.overview ? overviewPath(props.project) : layoutPath(props.pro
 const stash = "layout:" + here; // unsaved work while a new query is built
 
 onMounted(async () => {
-  try {
-    info.value = await api.file(props.project);
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) lost.value = `unknown project ${props.project}`;
-    else error.value = message(e);
-    return;
-  }
+  if (missing.value) return;
+  await attempt(async () => { info.value = await api.file(props.project); });
+  if (!info.value) return;
   const page = p.value.pages?.find((x) => x.id === props.page);
-  if (props.page && !page) {
-    lost.value = `project ${props.project} has no page ${props.page}`;
-    return;
-  }
   if (page) {
     Object.assign(fields, { id: page.id, title: page.title, description: page.description ?? "" });
     savedTitle.value = page.title;
@@ -52,10 +46,10 @@ onMounted(async () => {
     : (page?.rows ?? []).map((r) => r.map((x) => ({ query: x.query, width: x.width || 1 })));
 
   // back from "+ New query": the unsaved state, with the new query added
-  const added = typeof route.query.add === "string" ? route.query.add : "";
+  const added = route.query.add as string | undefined;
   const kept = sessionStorage.getItem(stash);
   sessionStorage.removeItem(stash);
-  if (added && kept) {
+  if (kept) {
     const s = JSON.parse(kept);
     rows.value = s.rows;
     Object.assign(fields, s.fields);
@@ -66,7 +60,7 @@ onMounted(async () => {
       add(rows.value, added, !!props.overview);
       markUnsaved();
     }
-    history.replaceState(history.state, "", here); // a reload does not add it again
+    router.replace(here); // a reload does not add it again
   }
   if (!rows.value.length) rows.value.push([]);
   await nextTick();
@@ -74,7 +68,7 @@ onMounted(async () => {
 });
 
 const byId = computed(() => new Map(p.value.queries.map((q) => [q.id, q])));
-const needsValue = (q?: Query) => q?.params.some((x) => x.required && x.default === undefined) ?? false;
+const needsValue = (q?: Query) => q?.params.some((x) => x.required) ?? false;
 
 function change(f: () => void) {
   f();
@@ -127,48 +121,40 @@ function newQuery() {
   router.push(`${buildPath(props.project)}?then=${encodeURIComponent(here)}`);
 }
 
-async function attempt(step: (rev: string) => Promise<string>) {
-  error.value = "";
-  try {
-    const next = await step(info.value!.rev);
-    markSaved();
-    router.push(next);
-  } catch (e) {
-    error.value = message(e);
-    if (e instanceof ApiError && e.rev) info.value!.rev = e.rev;
-    scrollTo({ top: 0 });
-  }
+async function finish(next: string) {
+  markSaved();
+  await router.push(next);
 }
-const save = () => attempt(async (rev) => {
-  const chosen = rows.value.map((r) => r.filter((x) => x.query));
+const save = () => attempt(async () => {
+  const { rev } = info.value!, chosen = rows.value.map((r) => r.filter((x) => x.query));
   if (props.overview) {
     await api.saveDashboard(props.project, rev, chosen.flat().map((x) => x.query));
-    return "/";
+    return finish("/");
   }
   const { id } = await api.savePage(props.project, props.page ?? "", { rev, ...fields, rows: chosen });
-  return pagePath(props.project, id);
+  return finish(pagePath(props.project, id));
 });
 function remove() {
   if (!confirm(`Delete the page “${savedTitle.value}”? Its queries stay.`)) return;
-  attempt(async (rev) => {
-    await api.deletePage(props.project, props.page!, rev);
-    return boardPath(props.project);
+  attempt(async () => {
+    await api.deletePage(props.project, props.page!, info.value!.rev);
+    return finish(boardPath(props.project));
   });
 }
 const cancelTo = computed(() => (props.overview ? "/" : isNew.value ? boardPath(props.project) : pagePath(props.project, props.page!)));
 </script>
 
 <template>
-  <NotFound v-if="lost" :what="lost" />
+  <NotFound v-if="missing" :what="missing" />
   <template v-else>
     <header v-if="info" class="qhead">
-      <p class="crumb"><RouterLink :to="boardPath(p.name)">{{ p.title || p.name }}</RouterLink></p>
+      <ProjectCrumb :project="p" />
       <h1>{{ overview ? "Arrange the overview" : isNew ? "New page" : `Edit page “${savedTitle}”` }}</h1>
       <p v-if="overview" class="muted">The panels of {{ p.title || p.name }} on the main page, in this order. They run with their default parameters.</p>
       <p v-else class="muted">Rows of panels side by side. Width: how many shares of the row a panel takes, up to {{ MAX_WIDTH }} per row.</p>
     </header>
     <FormError :text="error" />
-    <form v-if="info" class="form layout-editor" @submit.prevent="save" @input="markUnsaved" @change="markUnsaved">
+    <form v-if="info" class="form" @submit.prevent="save" @input="markUnsaved">
       <fieldset v-if="!overview"><legend>Page</legend>
         <div class="grid">
           <label class="two">Title<input ref="titleInput" v-model="fields.title" name="title" required></label>
@@ -219,7 +205,7 @@ const cancelTo = computed(() => (props.overview ? "/" : isNew.value ? boardPath(
         <button type="button" class="link" @click="newQuery">+ New query or chart</button>
       </div>
       <div class="b-actions">
-        <button class="main">Save</button>
+        <button class="main" :class="{ busy }" :disabled="busy">Save</button>
         <RouterLink :to="cancelTo">Cancel</RouterLink>
         <span class="muted">Saves to {{ info.file }}</span>
         <button v-if="!isNew && !overview" type="button" class="danger" @click="remove">Delete page</button>

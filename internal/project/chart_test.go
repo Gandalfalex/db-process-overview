@@ -44,7 +44,7 @@ range: { from: T_From, to: T_TO }`)
 
 	// what the builder writes reads back the same
 	src := []byte(strings.Replace(windowFile, "CHART", "table", 1))
-	out, after, err := SetQuery("demo.yaml", src, q, false)
+	out, after, err := reread(SetQuery("demo.yaml", src, q, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,9 +95,35 @@ func TestResolveNewCharts(t *testing.T) {
 		{Query{Chart: ChartTreemap, Color: "G"}, "G S N", Chart{Type: ChartTreemap, X: "S", Y: []string{"N"}, Color: "G"}},
 		{Query{Chart: ChartBar, Line: StringList{"NOPE"}}, "D N", Chart{Type: ChartTable}},
 	} {
-		c, warning := tt.q.ResolveChart(strings.Fields(tt.cols))
+		c, warning := tt.q.ResolveChart(strings.Fields(tt.cols), nil)
 		if !reflect.DeepEqual(c, tt.want) || (warning != "") != (tt.want.Type == ChartTable) {
 			t.Errorf("%s on %s: %+v %q", tt.q.Chart, tt.cols, c, warning)
+		}
+	}
+}
+
+// A chart whose x holds nothing it can draw falls back to a table; one
+// usable value is enough, Advice names the others.
+func TestResolveChartValues(t *testing.T) {
+	for _, tt := range []struct {
+		chart string
+		x     []any
+		want  string
+	}{
+		{ChartTimeline, []any{"noon"}, "shown as table: chart timeline needs dates or times, X holds none"},
+		{ChartCalendar, []any{nil, nil}, "chart calendar needs dates or times"},
+		{ChartCalendar, []any{nil, "2026-12-24"}, ""},
+		{ChartHistogram, []any{"12 min"}, "chart histogram needs numbers"},
+		{ChartHistogram, []any{"12.5"}, ""},
+		{ChartHistogram, nil, ""},
+	} {
+		var rows [][]any
+		for _, x := range tt.x {
+			rows = append(rows, []any{x, "1"})
+		}
+		c, warning := (&Query{Chart: tt.chart}).ResolveChart([]string{"X", "N"}, rows)
+		if (warning == "") != (tt.want == "") || !strings.Contains(warning, tt.want) || (c.Type == tt.chart) != (tt.want == "") {
+			t.Errorf("%s of %v: %+v %q", tt.chart, tt.x, c, warning)
 		}
 	}
 }

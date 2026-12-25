@@ -2,17 +2,16 @@
 import { ref, watch } from "vue";
 import { api, message } from "../api";
 import { lookup } from "../lib/params";
-import type { Values } from "../lib/urls";
-import type { SqlPart } from "../types";
+import type { SqlPart, Values } from "../types";
 
 // A query's statement, folded; after a run each bind variable carries the
 // value it ran with. A draft brings its own parts.
-const props = defineProps<{ project: string; query: string; ranWith?: Values; parts?: SqlPart[]; startOpen?: boolean }>();
-const open = ref(props.startOpen ?? false);
+const props = defineProps<{ project: string; query: string; ranWith?: Values; parts?: SqlPart[] }>();
+const open = ref(false);
 const loaded = ref<SqlPart[]>([]);
 const error = ref("");
 
-watch([open, () => props.parts, () => props.query], async () => {
+watch([open, () => props.parts], async () => {
   if (!open.value || props.parts) return;
   try {
     loaded.value = (await api.sql(props.project, props.query)).parts;
@@ -20,7 +19,7 @@ watch([open, () => props.parts, () => props.query], async () => {
   } catch (e) {
     error.value = message(e);
   }
-}, { immediate: true });
+});
 </script>
 
 <template>

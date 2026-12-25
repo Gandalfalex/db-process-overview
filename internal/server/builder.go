@@ -66,14 +66,31 @@ func revision(b []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// changeFile applies edit to p's file and takes the result over, or answers
-// with the reason why not. rev is the file as the form knew it.
-func (s *Server) changeFile(w http.ResponseWriter, p *project.Project, rev string, edit func(src []byte) ([]byte, error)) bool {
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
+// openFile reads p's file and returns the project as in it: the one the
+// server runs on may be a few seconds behind, or older while some project
+// file has errors. When it cannot be read or parsed, openFile answers.
+func (s *Server) openFile(w http.ResponseWriter, p *project.Project) (now *project.Project, src []byte, ok bool) {
 	src, err := os.ReadFile(p.File)
 	if err != nil {
-		s.refuse(w, p, http.StatusInternalServerError, err)
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return nil, nil, false
+	}
+	now, err = project.Parse(p.File, src)
+	if err != nil {
+		refuse(w, p.File, err)
+		return nil, nil, false
+	}
+	now.Group = p.Group
+	return now, src, true
+}
+
+// changeFile applies edit to p's file and takes the result over, or answers
+// with the reason why not. rev is the file as the form knew it.
+func (s *Server) changeFile(w http.ResponseWriter, p *project.Project, rev string, edit func(p *project.Project, src []byte) ([]byte, error)) bool {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	p, src, ok := s.openFile(w, p)
+	if !ok {
 		return false
 	}
 	if now := revision(src); now != rev {
@@ -81,22 +98,23 @@ func (s *Server) changeFile(w http.ResponseWriter, p *project.Project, rev strin
 			"%s changed since this form was opened. Nothing was saved. Save again to write this version", filepath.Base(p.File))})
 		return false
 	}
-	out, err := edit(src)
+	out, err := edit(p, src)
 	if err != nil {
-		s.refuse(w, p, http.StatusUnprocessableEntity, err)
+		refuse(w, p.File, err)
 		return false
 	}
 	if err := project.WriteFile(p.File, out, false); err != nil {
-		s.refuse(w, p, http.StatusInternalServerError, err)
+		writeError(w, http.StatusInternalServerError, "%v", err)
 		return false
 	}
 	s.files.Reload()
 	return true
 }
 
-// refuse answers with err; the file's path in it says nothing new.
-func (s *Server) refuse(w http.ResponseWriter, p *project.Project, status int, err error) {
-	writeError(w, status, "%s", strings.ReplaceAll(err.Error(), p.File+": ", ""))
+// refuse answers that what was entered does not work; the file's path in err
+// says nothing new.
+func refuse(w http.ResponseWriter, file string, err error) {
+	writeError(w, http.StatusUnprocessableEntity, "%s", strings.ReplaceAll(err.Error(), file+": ", ""))
 }
 
 // --- query builder
@@ -166,28 +184,24 @@ type saved struct {
 
 // builderForm is the form of a saved query, or an empty one.
 func (s *Server) builderForm(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.lookupProject(w, r)
+	p, q, ok := s.lookup(w, r)
 	if !ok {
 		return
 	}
-	var q *project.Query
-	if r.PathValue("q") != "" {
-		if p, q, ok = s.lookup(w, r); !ok {
-			return
-		}
-	}
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
+	p, src, ok := s.openFile(w, p)
+	if !ok {
 		return
 	}
-	out := builderResponse{Rev: revision(src), File: p.File, ParamTypes: project.ParamTypes(),
+	out := builderResponse{Rev: revision(src), File: p.File, ParamTypes: project.ParamTypes,
 		Form: queryForm{Chart: project.ChartTable, Params: []buildParam{}, Marks: []buildMark{}}}
 	if q != nil {
+		if q = p.Query(q.ID); q == nil {
+			writeError(w, http.StatusNotFound, "the query is no longer in %s", filepath.Base(p.File))
+			return
+		}
 		out.Form.load(p, q)
-		out.Comments = project.QueryHasComments(src, q.ID)
+		out.Comments = project.HasComments(src, "queries", q.ID)
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -275,7 +289,8 @@ func (f *queryForm) query() (*project.Query, error) {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}
 	q := &project.Query{ID: f.ID, Title: f.Title, Description: f.Description, Datasource: f.Datasource, Chart: f.Chart, SQL: strings.Join(lines, "\n")}
-	for _, k := range project.ChartKeys(f.Chart) { // fields of other charts are hidden: leave them out
+	chart := project.ChartTypeOf(f.Chart)
+	for _, k := range chart.Keys { // fields of other charts are hidden: leave them out
 		switch k {
 		case "x":
 			q.X = f.X
@@ -292,7 +307,7 @@ func (f *queryForm) query() (*project.Query, error) {
 		}
 	}
 	for _, m := range f.Marks {
-		if !slices.Contains(project.MarkAxes(f.Chart), m.Axis) {
+		if !slices.Contains(chart.Marks, m.Axis) {
 			continue
 		}
 		if m.From == "" {
@@ -310,7 +325,7 @@ func (f *queryForm) query() (*project.Query, error) {
 		}
 		q.Marks = append(q.Marks, mark)
 	}
-	if project.HasRange(f.Chart) && (f.RangeFrom != "" || f.RangeTo != "") {
+	if chart.Range && (f.RangeFrom != "" || f.RangeTo != "") {
 		q.Range = &project.Range{From: f.RangeFrom, To: f.RangeTo}
 	}
 	if f.LinkQuery != "" || f.LinkColumn != "" {
@@ -342,15 +357,9 @@ func (f *queryForm) query() (*project.Query, error) {
 
 // saveQuery adds a query (POST) or replaces one (PUT).
 func (s *Server) saveQuery(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.lookupProject(w, r)
+	p, old, ok := s.lookup(w, r)
 	if !ok {
 		return
-	}
-	id := r.PathValue("q")
-	if id != "" {
-		if p, _, ok = s.lookup(w, r); !ok {
-			return
-		}
 	}
 	var req saveQueryRequest
 	if !readJSON(w, r, &req) {
@@ -358,9 +367,8 @@ func (s *Server) saveQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	f := &req.Form
 	f.clean()
-	isNew := id == ""
-	if !isNew {
-		f.ID = id
+	if old != nil {
+		f.ID = old.ID
 	} else if f.ID == "" {
 		f.ID = slug(f.Title)
 	}
@@ -370,15 +378,14 @@ func (s *Server) saveQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	q, err := f.query()
 	if err != nil {
-		s.refuse(w, p, http.StatusUnprocessableEntity, err)
+		refuse(w, p.File, err)
 		return
 	}
-	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
-		if isNew && p.Query(q.ID) != nil {
+	ok = s.changeFile(w, p, req.Rev, func(p *project.Project, src []byte) ([]byte, error) {
+		if old == nil && p.Query(q.ID) != nil {
 			return nil, fmt.Errorf("there is a query %s already; choose another id", q.ID)
 		}
-		out, _, err := project.SetQuery(p.File, src, q, f.Dashboard)
-		return out, err
+		return project.SetQuery(p.File, src, q, f.Dashboard)
 	})
 	if !ok {
 		return
@@ -406,31 +413,27 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 	if req.New && f.ID == "" {
 		f.ID = slug(f.Title)
 	}
-	fail := func(err error) {
-		s.refuse(w, p, http.StatusUnprocessableEntity, err)
+	p, src, ok := s.openFile(w, p)
+	if !ok {
+		return
 	}
 	q, err := f.query()
 	if err != nil {
-		fail(err)
+		refuse(w, p.File, err)
 		return
 	}
 	if q.ID == "" || (req.New && p.Query(q.ID) != nil) {
 		q.ID = "preview-of-new-query"
 	}
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		s.refuse(w, p, http.StatusInternalServerError, err)
-		return
-	}
-	_, after, err := project.SetQuery(p.File, src, q, false)
-	if f.Dashboard && err == nil {
-		_, after, err = project.SetQuery(p.File, src, q, true)
+	src, err = project.SetQuery(p.File, src, q, f.Dashboard)
+	if err == nil {
+		p, err = project.Parse(p.File, src)
 	}
 	if err != nil {
-		fail(err)
+		refuse(w, p.File, err)
 		return
 	}
-	q = after.Query(q.ID)
+	q = p.Query(q.ID)
 
 	values := map[string]string{}
 	for _, b := range f.Params {
@@ -438,9 +441,9 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 			values[b.Name] = b.Test
 		}
 	}
-	s.log.Warn("draft run", "project", p.Name, "query", q.ID, "datasource", pickDatasource(after, q, ""), "user", requestUser(r), "sql", q.SQL)
-	s.start(w, r, func(ctx context.Context) (*runResponse, *runError) {
-		res, rerr := s.execute(ctx, after, q, values, runOpts{NoCache: true})
+	s.logDraft(r, p, q, "")
+	s.start(w, r, func(ctx context.Context) (*RunResult, *RunError) {
+		res, rerr := s.Run(ctx, p, q, values, RunOptions{NoCache: true, Advice: true})
 		if rerr != nil {
 			if len(rerr.Fields) > 0 {
 				rerr.Msg = "test values: " + strings.TrimPrefix(rerr.Msg, "invalid parameters: ")
@@ -448,16 +451,6 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 			return nil, rerr
 		}
 		res.URL = "" // not saved: there is no such page
-		if res.Chart.Type != project.ChartTable {
-			var cols []string
-			for _, c := range res.Columns {
-				cols = append(cols, c.Name)
-			}
-			res.Advice = project.Advice(res.Chart, cols, res.Rows)
-		}
-		if res.Truncated {
-			res.Advice = append(res.Advice, "cut off: the chart shows only the rows fetched; aggregate in SQL or raise the row limit")
-		}
 		return res, nil
 	})
 }

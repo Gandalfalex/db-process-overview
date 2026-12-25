@@ -33,7 +33,7 @@ pages:
       - [lead-times]
   shapes:
     title: Shares, flows and spreads
-    description: The newer chart types side by side.
+    description: What makes up a whole, moves between states or varies.
     rows:
       - [last-state-share, { query: state-flow, width: 2 }]
       - [step-spread, lead-time-distribution]

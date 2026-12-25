@@ -1,6 +1,6 @@
 # Development
 
-Go 1.27 and Node.js 22 or later. The desktop app also needs the Xcode
+Go 1.27 and Node.js 22.12 or later. The desktop app also needs the Xcode
 command line tools (cgo, Objective-C).
 
 - **Backend:** Go, a JSON API under `/api/`. Dependencies: go-ora (Oracle
@@ -23,13 +23,15 @@ desktop app.
 | Path | Holds |
 | --- | --- |
 | `main.go`, `app.go`, `run.go` | the commands; the app's folder and settings |
+| `workspace.go` | what `serve` and the app share: a served folder that follows its files |
 | `internal/project` | loading and checking project files, charts, the YAML edits of the builders, chart advice |
 | `internal/exec` | running SQL on Oracle, the cache |
 | `internal/sqlsafe` | the SQL classifier (read or not), bind names |
 | `internal/server` | the JSON API: runs, builders, settings, docs; serves the frontend |
 | `web/src/views` | one component per page |
 | `web/src/components` | what pages share: panels, results, tables, charts, forms, sidebar |
-| `web/src/lib` | logic without components, with its unit tests: chart drawing, palette, addresses, parameters, runs |
+| `web/src/lib` | logic without components, with its unit tests: palette, addresses, parameters, runs, failing steps |
+| `web/src/lib/charts` | result rows to ECharts options, one function per chart type; `index.ts` lists them |
 | `web/src/api.ts`, `types.ts` | the API as the frontend sees it; keep in step with `internal/server` |
 | `internal/desktop` | the macOS window (Objective-C in `window_darwin.m`) |
 | `internal/dotenv` | `.env` reading and writing |
@@ -85,9 +87,9 @@ end to end: it must draw its chart without warnings or chart advice.
 A unit test keeps the gallery complete: every chart type and variant needs
 an example there. When adding a chart type: `internal/project/chart.go`
 (keys, defaults), `internal/project/advice.go` (checks),
-`web/src/lib/charts.ts` (drawing; a new ECharts part also goes into
-`web/src/lib/echarts.ts`), a gallery query, and
-[Charts](charts.md).
+`web/src/lib/charts/` (drawing, and an example in `charts.test.ts`; a new
+ECharts part also goes into `web/src/lib/echarts.ts`), a gallery query,
+and [Charts](charts.md).
 
 ## Relation to dbreader
 

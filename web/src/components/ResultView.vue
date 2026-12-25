@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from "vue";
 import { useRouter } from "vue-router";
-import { age, cellLink, chartData, markdown, stamp, viewKind } from "../lib/result";
 import { canPick } from "../lib/marks";
+import { age, cellLink, chartData, markdown, viewKind } from "../lib/result";
+import { fmtTime } from "../lib/time";
 import type { LinkFn, RangeNav } from "../lib/urls";
 import { app, chartType } from "../store";
 import type { RunResult } from "../types";
@@ -15,9 +16,12 @@ defineEmits<{ refresh: [] }>();
 
 const ChartBox = defineAsyncComponent(() => import("./ChartBox.vue")); // with ECharts, which is large
 
-const kind = computed(() => viewKind(props.result, chartType(props.result.chart.type)));
-const drawn = computed(() => (chartType(kind.value).drawn ? { ...chartData(props.result, props.link), picked: props.range?.picked, pickable: !!props.range } : null));
-const pickable = computed(() => !!props.range && !!drawn.value && canPick(drawn.value));
+const kind = computed(() => viewKind(props.result));
+const drawn = computed(() => {
+  if (!chartType(kind.value).drawn) return null;
+  const data = chartData(props.result, props.link);
+  return { ...data, picked: props.range?.picked, pickable: !!props.range && canPick(data) };
+});
 const router = useRouter();
 const pick = (from: number, to: number) => router.push(props.range!.pick(from, to));
 const stat = computed(() => props.result.rows[0]?.[props.result.columns.findIndex((c) => c.name === props.result.chart.y?.[0])]);
@@ -32,16 +36,16 @@ const showRows = ref(false);
     <span>{{ result.duration_ms }} ms</span>
     <span>{{ result.datasource }}</span>
     <template v-if="result.cached">
-      <span class="cached" :title="`Fetched ${stamp(result.fetched_at)}; reused instead of asking the database again`">cached · {{ age(result.fetched_at) }}</span>
+      <span :title="`Fetched ${fmtTime(Date.parse(result.fetched_at))}; reused instead of asking the database again`">cached · {{ age(result.fetched_at) }}</span>
       <button type="button" class="link" @click="$emit('refresh')">Refresh</button>
     </template>
-    <span v-if="pickable" title="Sets the time range for every query here that takes one">drag over the chart to pick a time range</span>
+    <span v-if="drawn?.pickable" title="Sets the time range for every query here that takes one">drag over the chart to pick a time range</span>
     <RouterLink v-if="range?.clear" :to="range.clear">Clear range</RouterLink>
     <template v-if="copy && result.url">
       <CopyButton v-if="app.desktop" :text="() => markdown(title, result)">Copy result</CopyButton>
       <CopyButton v-else :text="address">Copy link</CopyButton>
     </template>
-    <input v-if="kind === 'table' && result.rows.length > 5" v-model="filter" type="search" class="filter" placeholder="Filter rows" aria-label="Filter rows">
+    <input v-if="kind === 'table' && (filter || result.rows.length > 5)" v-model="filter" type="search" class="filter" placeholder="Filter rows" aria-label="Filter rows">
   </div>
   <p v-for="w in result.warnings" :key="w" class="warn">{{ w }}</p>
   <p v-for="a in result.advice" :key="a" class="hint"><strong>Chart check:</strong> {{ a }}</p>

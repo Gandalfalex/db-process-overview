@@ -140,13 +140,6 @@ func (c *Cache) store(key string, res *Result, ttl time.Duration) {
 	c.rows += len(res.Rows)
 }
 
-// Len is the number of cached results (for tests).
-func (c *Cache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.entries)
-}
-
 func cacheKey(req Request) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%s\x00%d\x00", req.DSN, req.SQL, req.MaxRows)

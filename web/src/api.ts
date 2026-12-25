@@ -1,6 +1,6 @@
 import type {
   AppInfo, BuilderInfo, Conn, Connection, DatasourceText, Doc, FileInfo, PanelRef, QueryForm, RunResult, SettingsInfo,
-  SourcesInfo, SqlPart, Started,
+  SourcesInfo, SqlPart, Started, Values,
 } from "./types";
 
 export class ApiError extends Error {
@@ -43,7 +43,6 @@ const project = (p: string) => "/projects/" + e(p);
 const query = (p: string, q: string) => `${project(p)}/queries/${e(q)}`;
 
 export type RunAnswer = RunResult | Started;
-type Values = Record<string, string>;
 
 export const api = {
   app: () => call<AppInfo>("GET", "/app"),

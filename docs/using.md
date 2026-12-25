@@ -29,7 +29,7 @@ parameter is in it, so a link from a ticket shows the result directly.
 ## Following a trail
 
 A column with a [`link`](projects.md#links) is clickable: an order number
-in "Not finished" opens that order's steps. On a scatter, timeline or pie,
+in "Not finished" opens that order's steps. On a scatter, timeline, pie or treemap,
 clicking a mark does the same. On a project page or page the link sets the
 parameter on the same page and jumps to the query that uses it, so the
 order's details appear next to the overview it came from. Back and forward

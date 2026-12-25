@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import type { Values } from "../lib/urls";
-import type { Param } from "../types";
+import type { Param, Values } from "../types";
 
 // The parameters above the results. The page holds the values, since a
 // draft runs with what is typed here, too.
-const props = defineProps<{
+defineProps<{
   params: Param[];
   errors: Record<string, string>;
   datasources: string[]; // offered as a choice when there are several
@@ -19,12 +18,11 @@ const STEP: Partial<Record<Param["type"], string>> = { int: "1", number: "any" }
 const set = (name: string, e: Event) => {
   values.value = { ...values.value, [name]: (e.target as HTMLInputElement | HTMLSelectElement).value };
 };
-const error = (name: string) => props.errors[name];
 </script>
 
 <template>
   <form class="params" @submit.prevent="$emit('run')">
-    <label v-for="p in params" :key="p.name" :class="{ invalid: error(p.name) }">
+    <label v-for="p in params" :key="p.name" :class="{ invalid: errors[p.name] }">
       <span>{{ p.label || p.name }}<template v-if="p.required">&nbsp;<abbr title="required">*</abbr></template></span>
       <select v-if="p.options?.length" :name="p.name" :value="values[p.name]" :required="p.required" @change="set(p.name, $event)">
         <option v-if="!p.required || !values[p.name]" value=""></option>
@@ -32,7 +30,7 @@ const error = (name: string) => props.errors[name];
       </select>
       <input v-else :name="p.name" :type="INPUT[p.type]" :step="STEP[p.type]" :pattern="p.pattern" :required="p.required"
         :value="values[p.name]" @input="set(p.name, $event)">
-      <small v-if="error(p.name)">{{ error(p.name) }}</small>
+      <small v-if="errors[p.name]">{{ errors[p.name] }}</small>
     </label>
     <label v-if="datasources.length > 1">
       <span>data source</span>

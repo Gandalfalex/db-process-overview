@@ -4,9 +4,8 @@ import type { RunResult } from "../types";
 
 /** Lets a few runs of a page go at once; the others wait in order. */
 export class Pool {
-  private free: number;
   private waiting: (() => void)[] = [];
-  constructor(size: number) { this.free = size; }
+  constructor(private free = 4) {}
   async enter() {
     if (this.free > 0) this.free--;
     else await new Promise<void>((go) => this.waiting.push(go));
@@ -17,9 +16,6 @@ export class Pool {
     else this.free++;
   }
 }
-
-const PAGE_RUNS = 4;
-export const newPool = () => new Pool(PAGE_RUNS);
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 

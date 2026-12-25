@@ -1,3 +1,5 @@
+import { extent } from "./numbers";
+
 /**
  * Places the nodes of a graph in a box: connected ones near each other, the
  * rest apart (Fruchterman-Reingold). Starts from a circle, without chance,
@@ -8,7 +10,8 @@ export function spread(names: string[], edges: { source: string; target: string 
   const n = names.length, index = new Map(names.map((name, i) => [name, i]));
   const at = names.map((_, i): [number, number] => [Math.cos((2 * Math.PI * i) / n), Math.sin((2 * Math.PI * i) / n)]);
   const links = edges.map((e) => [index.get(e.source)!, index.get(e.target)!]).filter(([a, b]) => a !== b);
-  const ideal = 1.6 / Math.sqrt(n || 1), rounds = n > 200 ? 60 : 300;
+  const ideal = 1.6 / Math.sqrt(n || 1);
+  const rounds = Math.min(300, Math.floor(4e7 / (n * n || 1))); // a round looks at every pair: a huge graph stays a circle
   for (let r = 0; r < rounds; r++) {
     const move = at.map((): [number, number] => [0, 0]);
     const push = (a: number, b: number, force: (dist: number) => number) => {
@@ -27,7 +30,7 @@ export function spread(names: string[], edges: { source: string; target: string 
     });
   }
   const fit = (k: 0 | 1, size: number) => {
-    const v = at.map((p) => p[k]), lo = Math.min(...v), span = Math.max(...v) - lo;
+    const [lo, hi] = extent(at.map((p) => p[k])), span = hi - lo;
     for (const p of at) p[k] = span > 1e-6 ? ((p[k] - lo) / span) * size : size / 2;
   };
   fit(0, width);

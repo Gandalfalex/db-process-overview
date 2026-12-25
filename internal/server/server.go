@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,15 +44,11 @@ type Server struct {
 	pending map[string]*pendingRun
 }
 
-// Option changes a Server; used by tests.
+// Option turns something on, or replaces a default.
 type Option func(*Server)
 
 // WithEnv replaces os.Getenv for looking up DSNs.
 func WithEnv(getenv func(string) string) Option { return func(s *Server) { s.getenv = getenv } }
-
-// WithRunWait sets how long an async run is waited for; one that takes
-// longer is answered with a token to ask again with.
-func WithRunWait(d time.Duration) Option { return func(s *Server) { s.runWait = d } }
 
 // WithEdit allows running edited SQL as drafts.
 func WithEdit(on bool) Option { return func(s *Server) { s.edit = on } }
@@ -60,9 +56,6 @@ func WithEdit(on bool) Option { return func(s *Server) { s.edit = on } }
 // WithDesktop tells the frontend that it runs in the desktop app: back and
 // forward buttons, and results are copied as text since links only work here.
 func WithDesktop() Option { return func(s *Server) { s.desktop = true } }
-
-// WithUI replaces the built frontend; used by tests.
-func WithUI(ui fs.FS) Option { return func(s *Server) { s.ui = ui } }
 
 func New(projects func() *project.Set, ex exec.Executor, log *slog.Logger, opts ...Option) *Server {
 	s := &Server{projects: projects, exec: ex, getenv: os.Getenv, log: log, mux: http.NewServeMux(),
@@ -118,7 +111,6 @@ type pageJSON struct {
 	ID          string               `json:"id"`
 	Title       string               `json:"title"`
 	Description string               `json:"description,omitempty"`
-	URL         string               `json:"url"`
 	Rows        [][]project.PanelRef `json:"rows"`
 }
 
@@ -159,7 +151,7 @@ func describeProject(p *project.Project) projectJSON {
 	}
 	for _, pg := range p.Pages {
 		pj.Pages = append(pj.Pages, pageJSON{ID: pg.ID, Title: pg.Title, Description: pg.Description,
-			URL: pageURL(p.Name, pg.ID), Rows: rowsJSON(pg.Rows)})
+			Rows: rowsJSON(pg.Rows)})
 	}
 	for _, q := range p.Queries {
 		qj := queryJSON{
@@ -194,7 +186,8 @@ type runRequest struct {
 	Async      bool                       `json:"async"`   // answer 202 with a token when it takes long
 }
 
-type runResponse struct {
+// RunResult is a run's answer.
+type RunResult struct {
 	Project    string            `json:"project"`
 	Query      string            `json:"query"`
 	Datasource string            `json:"datasource"`
@@ -210,8 +203,9 @@ type runResponse struct {
 	Link       *project.Link     `json:"link,omitempty"`
 	Warnings   []string          `json:"warnings,omitempty"`
 
-	// of drafts and previews
-	Advice    []string  `json:"advice,omitempty"`     // what could make the chart misleading
+	Advice []string `json:"advice,omitempty"` // what could make the chart misleading, when asked for
+
+	// of drafts
 	SQL       []sqlPart `json:"sql,omitempty"`        // the statement that ran
 	DraftYAML string    `json:"draft_yaml,omitempty"` // as a project file snippet
 }
@@ -229,21 +223,16 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req runRequest
-	if r.ContentLength != 0 {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil && !(errors.Is(err, io.EOF) && r.ContentLength < 0) {
-			writeError(w, http.StatusBadRequest, "request body: %v", err)
-			return
-		}
+	if r.ContentLength != 0 && !readJSON(w, r, &req) {
+		return
 	}
 	raw, err := paramStrings(req.Params)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "params: %v", err)
 		return
 	}
-	run := func(ctx context.Context) (*runResponse, *runError) {
-		return s.execute(ctx, p, q, raw, runOpts{Datasource: req.Datasource, Refresh: req.Refresh})
+	run := func(ctx context.Context) (*RunResult, *RunError) {
+		return s.Run(ctx, p, q, raw, RunOptions{Datasource: req.Datasource, Refresh: req.Refresh})
 	}
 	if req.Async {
 		s.start(w, r, run)
@@ -253,7 +242,7 @@ func (s *Server) runQuery(w http.ResponseWriter, r *http.Request) {
 	writeRun(w, res, rerr)
 }
 
-func writeRun(w http.ResponseWriter, res *runResponse, rerr *runError) {
+func writeRun(w http.ResponseWriter, res *RunResult, rerr *RunError) {
 	if rerr != nil {
 		writeJSON(w, rerr.Status, errorResponse{Error: rerr.Msg, Fields: rerr.Fields})
 		return
@@ -261,15 +250,17 @@ func writeRun(w http.ResponseWriter, res *runResponse, rerr *runError) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// lookup finds the project and query of the path, or answers 404.
+// lookup finds the project and query of the path, or answers 404. The query
+// is nil when the path names none.
 func (s *Server) lookup(w http.ResponseWriter, r *http.Request) (*project.Project, *project.Query, bool) {
 	p, ok := s.lookupProject(w, r)
-	if !ok {
-		return nil, nil, false
+	id := r.PathValue("q")
+	if !ok || id == "" {
+		return p, nil, ok
 	}
-	q := p.Query(r.PathValue("q"))
+	q := p.Query(id)
 	if q == nil {
-		writeError(w, http.StatusNotFound, "project %s has no query %q", p.Name, r.PathValue("q"))
+		writeError(w, http.StatusNotFound, "project %s has no query %q", p.Name, id)
 	}
 	return p, q, q != nil
 }
@@ -320,34 +311,35 @@ func sqlParts(sql string) []sqlPart {
 	return out
 }
 
-// runError is a failed run with the HTTP status it maps to.
-type runError struct {
+// RunError is a failed run with the HTTP status it maps to.
+type RunError struct {
 	Status int
 	Msg    string
 	Fields project.ParamError // per-param problems, for 422
 }
 
-// runOpts are the per-request choices of a run.
-type runOpts struct {
-	Datasource string // requested data source; "" for the query's or the default
+// RunOptions are the per-request choices of a run.
+type RunOptions struct {
+	Datasource string // for a query not pinned to one; "" for the default
 	Refresh    bool   // fetch again even if a cached result is fresh
 	NoCache    bool   // neither use nor keep a cached result (drafts)
+	Advice     bool   // check the chart too
 }
 
-// execute validates the params, picks the data source and runs q. Every run
-// goes through here.
-func (s *Server) execute(ctx context.Context, p *project.Project, q *project.Query, raw map[string]string, o runOpts) (*runResponse, *runError) {
+// Run validates the params, picks the data source and runs q. Every run goes
+// through here, also those of the command line.
+func (s *Server) Run(ctx context.Context, p *project.Project, q *project.Query, raw map[string]string, o RunOptions) (*RunResult, *RunError) {
 	args, used, err := q.Bind(raw)
 	if perr, ok := errors.AsType[project.ParamError](err); ok {
-		return nil, &runError{Status: http.StatusUnprocessableEntity, Msg: perr.Error(), Fields: perr}
+		return nil, &RunError{Status: http.StatusUnprocessableEntity, Msg: perr.Error(), Fields: perr}
 	}
 	dsName, ds, err := p.DatasourceFor(q, o.Datasource)
 	if err != nil {
-		return nil, &runError{Status: http.StatusBadRequest, Msg: err.Error()}
+		return nil, &RunError{Status: http.StatusBadRequest, Msg: err.Error()}
 	}
 	dsn := s.getenv(ds.DSNEnv)
 	if dsn == "" {
-		return nil, &runError{Status: http.StatusServiceUnavailable,
+		return nil, &RunError{Status: http.StatusServiceUnavailable,
 			Msg: fmt.Sprintf("data source %s is not configured: %s is not set", dsName, ds.DSNEnv)}
 	}
 
@@ -361,25 +353,25 @@ func (s *Server) execute(ctx context.Context, p *project.Project, q *project.Que
 	})
 	logAttrs := []any{"project", p.Name, "query", q.ID, "datasource", dsName}
 	if err != nil {
-		status := http.StatusBadGateway
 		// the driver has its own error for a cancelled query (ORA-01013)
 		if errors.Is(ctx.Err(), context.Canceled) {
 			s.log.Info("run cancelled", logAttrs...)
-			return nil, &runError{Status: http.StatusConflict, Msg: "Cancelled. Run it again to get a result."}
+			return nil, &RunError{Status: http.StatusConflict, Msg: "Cancelled. Run it again to get a result."}
 		}
+		status := http.StatusBadGateway
 		if errors.Is(err, exec.ErrTimeout) {
 			status = http.StatusGatewayTimeout
 		}
 		s.log.Warn("run failed", append(logAttrs, "err", err)...)
-		return nil, &runError{Status: status, Msg: err.Error()}
+		return nil, &RunError{Status: status, Msg: err.Error()}
 	}
 	if !res.Cached {
 		s.log.Info("run", append(logAttrs, "rows", len(res.Rows), "truncated", res.Truncated, "took", res.Duration.Round(time.Millisecond))...)
 	}
 
-	out := &runResponse{
+	out := &RunResult{
 		Project: p.Name, Query: q.ID, Datasource: dsName, Params: used,
-		URL:     RunURL(p.Name, q.ID, used, dsName, p.DefaultDatasource),
+		URL:     runURL(p.Name, q.ID, used, dsName, p.DefaultDatasource),
 		Columns: res.Columns, Rows: res.Rows, Truncated: res.Truncated,
 		DurationMS: res.Duration.Milliseconds(), Link: q.Link,
 		Cached: res.Cached, FetchedAt: res.FetchedAt,
@@ -387,36 +379,28 @@ func (s *Server) execute(ctx context.Context, p *project.Project, q *project.Que
 	if out.Rows == nil {
 		out.Rows = [][]any{}
 	}
+	names := res.ColumnNames()
 	var warning string
-	out.Chart, warning = q.ResolveChart(res.ColumnNames())
-	if warning == "" && out.Chart.Type == project.ChartTimeline {
-		for _, col := range []string{out.Chart.X, out.Chart.XEnd} {
-			if t := columnType(res.Columns, col); col != "" && !isTime(t) {
-				out.Chart, warning = project.Chart{Type: project.ChartTable},
-					fmt.Sprintf("shown as table: timeline needs a DATE or TIMESTAMP column, %s is %s", col, t)
-				break
-			}
-		}
-	}
+	out.Chart, warning = q.ResolveChart(names, res.Rows)
 	if warning != "" {
 		out.Warnings = append(out.Warnings, warning)
 	}
 	if res.Truncated {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("only the first %d rows were fetched: narrow the parameters to see the rest", maxRows))
 	}
-	if q.Link != nil && !hasColumn(res.Columns, q.Link.Column) {
+	if q.Link != nil && !slices.Contains(names, q.Link.Column) {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("link column %s is not in the result", q.Link.Column))
 		out.Link = nil
+	}
+	if o.Advice && out.Chart.Type != project.ChartTable {
+		out.Advice = project.Advice(out.Chart, names, res.Rows)
 	}
 	return out, nil
 }
 
-// pageURL is the address of a page defined in a project file.
-func pageURL(p, page string) string { return "/p/" + url.PathEscape(p) + "/" + url.PathEscape(page) }
-
-// RunURL is the shareable page URL of a run: /q/{project}/{query}?params.
+// runURL is the shareable page URL of a run: /q/{project}/{query}?params.
 // The data source is only added when it differs from the default.
-func RunURL(proj, query string, params map[string]string, ds, defaultDS string) string {
+func runURL(proj, query string, params map[string]string, ds, defaultDS string) string {
 	v := url.Values{}
 	for k, val := range params {
 		v.Set(k, val)
@@ -455,28 +439,9 @@ func paramStrings(in map[string]json.RawMessage) (map[string]string, error) {
 	return out, nil
 }
 
-func columnType(cols []exec.Column, name string) string {
-	for _, c := range cols {
-		if c.Name == name {
-			return c.Type
-		}
-	}
-	return ""
-}
-
-func isTime(typ string) bool { return typ == "DATE" || strings.HasPrefix(typ, "TIMESTAMP") }
-
-func hasColumn(cols []exec.Column, name string) bool {
-	for _, c := range cols {
-		if c.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

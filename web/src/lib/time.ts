@@ -25,21 +25,16 @@ export function allTimes(values: Cell[]): boolean {
   return any;
 }
 
-export const p2 = (n: number) => String(n).padStart(2, "0");
+const p2 = (n: number) => String(n).padStart(2, "0");
 
 export const dayKey = (t: number) => {
   const d = new Date(t);
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 };
 
-export function fmtTime(t: number | null) {
-  if (t == null) return "–";
+export const hhmm = (t: number) => {
   const d = new Date(t);
-  return `${dayKey(t)} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
-}
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+};
 
-/** The day after, also across a clock change. */
-export function nextDay(t: number) {
-  const d = new Date(t);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-}
+export const fmtTime = (t: number) => `${dayKey(t)} ${hhmm(t)}:${p2(new Date(t).getSeconds())}`;

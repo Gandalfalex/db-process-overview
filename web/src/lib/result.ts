@@ -1,4 +1,5 @@
-import type { Cell, Chart, ChartType, RunResult } from "../types";
+import type { Cell, Chart, RunResult } from "../types";
+import { allTimes, fmtTime, hhmm, toTime } from "./time";
 import type { LinkFn } from "./urls";
 
 const NUMERIC = new Set(["NUMBER", "FLOAT", "INTEGER", "BINARY_DOUBLE", "BINARY_FLOAT"]);
@@ -14,14 +15,10 @@ export interface ChartData extends Chart {
   pickable?: boolean; // dragging over it picks a time range
 }
 
-/** How a result is shown: "table" when its chart has nothing to draw. */
-export function viewKind(res: RunResult, type: ChartType): string {
-  if (!res.rows.length) return "table";
-  if (type.type === "stat") return res.columns.some((c) => c.name === res.chart.y?.[0]) ? "stat" : "table";
-  return type.type === "kv" || type.drawn ? type.type : "table";
-}
+/** How a result is shown; without rows there is nothing to draw. */
+export const viewKind = (res: RunResult) => (res.rows.length ? res.chart.type : "table");
 
-export const linkColumn = (res: RunResult) => (res.link ? res.columns.findIndex((c) => c.name === res.link!.column) : -1);
+const linkColumn = (res: RunResult) => (res.link ? res.columns.findIndex((c) => c.name === res.link!.column) : -1);
 
 /** The address behind a cell, or "". */
 export function cellLink(res: RunResult, link: LinkFn, column: number, value: Cell) {
@@ -29,10 +26,14 @@ export function cellLink(res: RunResult, link: LinkFn, column: number, value: Ce
 }
 
 export function chartData(res: RunResult, link: LinkFn): ChartData {
-  const li = linkColumn(res);
+  const columns = res.columns.map((c) => c.name), xi = columns.indexOf(res.chart.x ?? ""), li = linkColumn(res);
+  let { rows } = res;
+  if (xi >= 0 && allTimes(rows.map((r) => r[xi]))) { // times run left to right, whatever order the rows have; NULL last
+    rows = rows.toSorted((a, b) => (toTime(a[xi]) ?? Infinity) - (toTime(b[xi]) ?? Infinity) || 0);
+  }
   return {
-    ...res.chart, y: res.chart.y ?? [], columns: res.columns.map((c) => c.name), rows: res.rows,
-    links: li >= 0 ? res.rows.map((r) => cellLink(res, link, li, r[li])) : undefined,
+    ...res.chart, y: res.chart.y ?? [], columns, rows,
+    links: li >= 0 ? rows.map((r) => cellLink(res, link, li, r[li])) : undefined,
   };
 }
 
@@ -53,18 +54,12 @@ export function visibleRows(res: RunResult, needle: string, sort: Sort | null): 
   });
 }
 
-const p2 = (n: number) => String(n).padStart(2, "0");
-export function stamp(iso: string) {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
-}
-
 /** How long ago a result was fetched, roughly. */
 export function age(iso: string, now = Date.now()) {
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
   if (s < 60) return `${Math.floor(s)} s ago`;
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  return "since " + stamp(iso).slice(11, 16);
+  return "since " + hhmm(Date.parse(iso));
 }
 
 const MARKDOWN_ROWS = 100; // it goes into a ticket
@@ -74,7 +69,7 @@ const mdText = (s: string) =>
 
 /** A result as text for a ticket: query, parameters and rows. */
 export function markdown(title: string, res: RunResult): string {
-  let out = `**${mdText(title)}** (${res.project}/${res.query}, ${res.datasource}, ${stamp(res.fetched_at)})\n`;
+  let out = `**${mdText(title)}** (${res.project}/${res.query}, ${res.datasource}, ${fmtTime(Date.parse(res.fetched_at))})\n`;
   const names = Object.keys(res.params).sort();
   if (names.length) out += "\n" + names.map((k) => `${mdText(k)} = ${mdText(res.params[k])}`).join(", ") + "\n";
   if (!res.rows.length) return out + "\nNo rows.\n";

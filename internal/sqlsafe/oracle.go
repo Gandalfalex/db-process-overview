@@ -1,5 +1,7 @@
 package sqlsafe
 
+import "slices"
+
 // Oracle is how Oracle statements are read. SHOW, DESCRIBE and PRAGMA are
 // not SQL in Oracle, and EXPLAIN PLAN writes to the plan table, so only
 // SELECT, WITH and VALUES read. DDL commits before and after it runs.
@@ -18,22 +20,11 @@ var Oracle = &Dialect{
 // Positional binds (:1) are not names and are left out.
 func Binds(sql string, d *Dialect) []string {
 	var out []string
-	seen := map[string]bool{}
-	colon := -1 // position of a ':' that may start a bind
-	scan(sql, d.or(), func(pos int, word string, punct byte, _ bool) {
-		switch {
-		case punct == ':':
-			colon = pos
-		case word != "" && colon >= 0 && pos == colon+1:
-			if !seen[word] {
-				seen[word] = true
-				out = append(out, word)
-			}
-			colon = -1
-		default:
-			colon = -1
+	for _, b := range BindSpans(sql, d) {
+		if !slices.Contains(out, b.Name) {
+			out = append(out, b.Name)
 		}
-	})
+	}
 	return out
 }
 

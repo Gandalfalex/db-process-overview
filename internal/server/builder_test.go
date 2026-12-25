@@ -131,7 +131,7 @@ func TestBuilderPreviewAndSave(t *testing.T) {
 	if rec.Code != 200 || len(b.fx.runs) != 1 {
 		t.Fatalf("preview: %d, %d runs\n%s", rec.Code, len(b.fx.runs), rec.Body)
 	}
-	if res := decode[runResponse](t, rec); res.URL != "" || res.Params["min_id"] != "7" {
+	if res := decode[RunResult](t, rec); res.URL != "" || res.Params["min_id"] != "7" {
 		t.Errorf("%+v", res)
 	}
 	if b.file(t) != before {
@@ -223,7 +223,7 @@ func TestPreviewAdvice(t *testing.T) {
 		Rows: [][]any{{"a", "1"}, {"a", "2"}}}
 	rec := b.send("POST", "/api/projects/shop/preview", map[string]any{"new": true,
 		"form": queryForm{Title: "x", SQL: "SELECT state, COUNT(*) n FROM t GROUP BY state", Chart: "bar"}})
-	if adv := decode[runResponse](t, rec).Advice; len(adv) == 0 || !strings.Contains(adv[0], "GROUP BY STATE") {
+	if adv := decode[RunResult](t, rec).Advice; len(adv) == 0 || !strings.Contains(adv[0], "GROUP BY STATE") {
 		t.Errorf("%d %v", rec.Code, adv)
 	}
 }
@@ -269,7 +269,7 @@ func TestPagesAndDashboard(t *testing.T) {
 	if rec = dash("status-today", "errors-today"); rec.Code != 204 || !strings.Contains(b.file(t), "dashboard: [status-today, errors-today]\n") {
 		t.Errorf("overview: %d\n%s", rec.Code, rec.Body)
 	}
-	if rec = dash("transfer-prot"); rec.Code != 422 || !strings.Contains(rec.Body.String(), "no default") {
+	if rec = dash("transfer-prot"); rec.Code != 422 || !strings.Contains(rec.Body.String(), "without input") {
 		t.Errorf("query that needs input on the overview: %d", rec.Code)
 	}
 
@@ -279,5 +279,36 @@ func TestPagesAndDashboard(t *testing.T) {
 	}
 	if rec = b.send("DELETE", pages+"/morning-check?rev="+b.rev(t), nil); rec.Code != 204 || len(appOf(t, b.h).Root.Projects[0].Pages) != 1 {
 		t.Errorf("delete: %d", rec.Code)
+	}
+}
+
+// An edit made outside is in the form as soon as its revision is, also
+// before the server took it over; so saving cannot undo it unseen.
+func TestFormIsAsFresh(t *testing.T) {
+	b := builder(t, shopFile)
+	src := strings.Replace(b.file(t), "title: Errors today", "title: Changed outside", 1)
+	os.WriteFile(filepath.Join(b.dir, "shop.yaml"), []byte(src), 0o644)
+	_, body := get(b.h, "/api/projects/shop/queries/errors-today/builder")
+	mustContain(t, body, `"title": "Changed outside"`)
+	_, body = get(b.h, "/api/projects/shop/file")
+	mustContain(t, body, `"title": "Changed outside"`)
+	os.WriteFile(filepath.Join(b.dir, "shop.yaml"), []byte("nope: 1"), 0o644)
+	if code, body := get(b.h, "/api/projects/shop/file"); code != 422 || !strings.Contains(body, "field nope not found") {
+		t.Errorf("broken file: %d %s", code, body)
+	}
+}
+
+// a_b and a-b would share a variable: the second must not replace the
+// connection of the first.
+func TestConnectionNotTakenOver(t *testing.T) {
+	b := builder(t)
+	form := createProjectRequest{Name: "a-b", Datasource: "prod", Conn: connForm{Host: "one", Service: "S", User: "u"}, Password: "p"}
+	if rec := b.send("POST", "/api/projects", form); rec.Code != 201 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	form.Name, form.Conn.Host = "a_b", "two"
+	rec := b.send("POST", "/api/projects", form)
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "A_B_PROD_DSN is in use") || !strings.Contains(b.vars["A_B_PROD_DSN"], "@one:") {
+		t.Errorf("%d %s %s", rec.Code, rec.Body, b.vars["A_B_PROD_DSN"])
 	}
 }

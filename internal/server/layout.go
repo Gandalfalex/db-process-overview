@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	"runbook/internal/project"
@@ -33,12 +32,10 @@ func (s *Server) projectFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
+	p, src, ok := s.openFile(w, p)
+	if !ok {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, fileResponse{File: p.File, Rev: revision(src), Project: describeProject(p)})
 }
 
@@ -92,12 +89,11 @@ func (s *Server) savePage(w http.ResponseWriter, r *http.Request) {
 			pg.Rows = append(pg.Rows, row)
 		}
 	}
-	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
+	ok = s.changeFile(w, p, req.Rev, func(p *project.Project, src []byte) ([]byte, error) {
 		if old == nil && p.Page(pg.ID) != nil {
 			return nil, fmt.Errorf("there is a page %s already; choose another id", pg.ID)
 		}
-		out, _, err := project.SetPage(p.File, src, pg)
-		return out, err
+		return project.SetPage(p.File, src, pg)
 	})
 	if ok {
 		s.log.Info("page saved", "project", p.Name, "page", pg.ID)
@@ -112,9 +108,8 @@ func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ok = s.changeFile(w, p, r.URL.Query().Get("rev"), func(src []byte) ([]byte, error) {
-		out, _, err := project.DeletePage(p.File, src, pg.ID)
-		return out, err
+	ok = s.changeFile(w, p, r.URL.Query().Get("rev"), func(p *project.Project, src []byte) ([]byte, error) {
+		return project.DeletePage(p.File, src, pg.ID)
 	})
 	if ok {
 		s.log.Info("page deleted", "project", p.Name, "page", pg.ID)
@@ -134,9 +129,8 @@ func (s *Server) saveDashboard(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
-		out, _, err := project.SetDashboard(p.File, src, req.Queries)
-		return out, err
+	ok = s.changeFile(w, p, req.Rev, func(p *project.Project, src []byte) ([]byte, error) {
+		return project.SetDashboard(p.File, src, req.Queries)
 	})
 	if ok {
 		s.log.Info("dashboard saved", "project", p.Name)

@@ -147,8 +147,8 @@ func TestCacheEviction(t *testing.T) {
 	for _, id := range []string{"1", "2", "3", "4", "5"} {
 		c.Run(context.Background(), req(id, time.Hour))
 	}
-	if c.Len() != 4 || c.rows != 40 {
-		t.Fatalf("len %d rows %d", c.Len(), c.rows)
+	if len(c.entries) != 4 || c.rows != 40 {
+		t.Fatalf("len %d rows %d", len(c.entries), c.rows)
 	}
 	if res, _ := c.Run(context.Background(), req("1", time.Hour)); res.Cached {
 		t.Error("oldest entry should have gone")

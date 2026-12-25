@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,8 +23,8 @@ import (
 type pendingRun struct {
 	done    chan struct{} // closed when res or err is set
 	cancel  context.CancelFunc
-	res     *runResponse
-	err     *runError
+	res     *RunResult
+	err     *RunError
 	expires time.Time
 }
 
@@ -43,8 +44,7 @@ type tokenResponse struct {
 // it is not done within runWait. The run outlives the request, so a result
 // nobody waits for any more still lands in the cache and nothing runs
 // twice; the data source's timeout applies, and it can be cancelled.
-func (s *Server) start(w http.ResponseWriter, r *http.Request, fn func(context.Context) (*runResponse, *runError)) {
-	w.Header().Set("Cache-Control", "no-store")
+func (s *Server) start(w http.ResponseWriter, r *http.Request, fn func(context.Context) (*RunResult, *RunError)) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	p := &pendingRun{done: make(chan struct{}), cancel: cancel}
 	go func() {
@@ -88,7 +88,6 @@ func (s *Server) findPending(token string) *pendingRun {
 // still runs. A result can be fetched once.
 func (s *Server) runResult(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
-	w.Header().Set("Cache-Control", "no-store")
 	p := s.findPending(token)
 	if p == nil {
 		writeError(w, http.StatusNotFound, "this result is no longer available; run the query again")
@@ -147,10 +146,11 @@ func (s *Server) draftRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, errorResponse{Error: err.Error(), Refused: true})
 		return
 	}
-	s.log.Warn("draft run", "project", p.Name, "query", q.ID, "datasource", pickDatasource(p, q, req.Datasource),
-		"user", requestUser(r), "sql", dq.SQL)
-	s.start(w, r, func(ctx context.Context) (*runResponse, *runError) {
-		res, rerr := s.execute(ctx, p, dq, ownValues(dq, req.Params), runOpts{Datasource: req.Datasource, NoCache: true})
+	// the form still has the params the draft no longer uses
+	maps.DeleteFunc(req.Params, func(name, _ string) bool { return dq.Param(name) == nil })
+	s.logDraft(r, p, dq, req.Datasource)
+	s.start(w, r, func(ctx context.Context) (*RunResult, *RunError) {
+		res, rerr := s.Run(ctx, p, dq, req.Params, RunOptions{Datasource: req.Datasource, NoCache: true})
 		if res != nil {
 			res.URL = "" // the address would run the saved query
 			res.SQL, res.DraftYAML = sqlParts(dq.SQL), draftYAML(dq.SQL)
@@ -168,28 +168,10 @@ func draftYAML(sql string) string {
 	return b.String()
 }
 
-// ownValues picks the values of q's params, by name in any case; empty
-// ones count as not given.
-func ownValues(q *project.Query, raw map[string]string) map[string]string {
-	out := map[string]string{}
-	for _, par := range q.Params {
-		for k, v := range raw {
-			if strings.EqualFold(k, par.Name) && v != "" {
-				out[par.Name] = v
-			}
-		}
-	}
-	return out
-}
-
-func pickDatasource(p *project.Project, q *project.Query, requested string) string {
-	switch {
-	case requested != "":
-		return requested
-	case q.Datasource != "":
-		return q.Datasource
-	}
-	return p.DefaultDatasource
+// logDraft records who runs SQL that is not in a project file.
+func (s *Server) logDraft(r *http.Request, p *project.Project, q *project.Query, requested string) {
+	ds, _, _ := p.DatasourceFor(q, requested)
+	s.log.Warn("draft run", "project", p.Name, "query", q.ID, "datasource", ds, "user", requestUser(r), "sql", q.SQL)
 }
 
 // sameOrigin accepts requests the browser marks as coming from this site.

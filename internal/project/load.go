@@ -27,17 +27,8 @@ type Set struct {
 // projects whose files sit directly in it, each sorted by name.
 type Folder struct {
 	Name     string
-	Path     string // slash-separated from the projects directory; "" at the root
 	Folders  []*Folder
 	Projects []*Project
-}
-
-// Has reports whether p is in f or below it.
-func (f *Folder) Has(p *Project) bool {
-	if p == nil {
-		return false
-	}
-	return slices.Contains(f.Projects, p) || slices.ContainsFunc(f.Folders, func(sub *Folder) bool { return sub.Has(p) })
 }
 
 // Project finds a project by name.
@@ -50,11 +41,11 @@ func (s *Set) Project(name string) *Project {
 	return nil
 }
 
-// ProjectFiles lists the *.yaml / *.yml files in dir and its subfolders.
+// projectFiles lists the *.yaml / *.yml files in dir and its subfolders.
 // Folders starting with "." are skipped: .git, and the ..data and
 // timestamped folders behind a Kubernetes ConfigMap volume, whose files
 // are already reachable through the top-level symlinks.
-func ProjectFiles(dir string) ([]string, error) {
+func projectFiles(dir string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -83,7 +74,7 @@ var ErrNoFiles = errors.New("no project files (*.yaml)")
 // across all of them, since they are the URLs. Any error in any file fails
 // the whole load, so a broken file never half-applies.
 func LoadDir(dir string) (*Set, error) {
-	files, err := ProjectFiles(dir)
+	files, err := projectFiles(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +84,7 @@ func LoadDir(dir string) (*Set, error) {
 	set := &Set{}
 	var errs []error
 	for _, f := range files {
-		p, err := LoadFile(f)
+		p, err := loadFile(f)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -123,11 +114,7 @@ func tree(projects []*Project) *Folder {
 		for _, name := range p.Group {
 			i := slices.IndexFunc(f.Folders, func(sub *Folder) bool { return sub.Name == name })
 			if i < 0 {
-				path := name
-				if f.Path != "" {
-					path = f.Path + "/" + name
-				}
-				f.Folders = append(f.Folders, &Folder{Name: name, Path: path})
+				f.Folders = append(f.Folders, &Folder{Name: name})
 				i = len(f.Folders) - 1
 			}
 			f = f.Folders[i]
@@ -145,9 +132,7 @@ func tree(projects []*Project) *Folder {
 	return root
 }
 
-// LoadFile reads and validates one project file. Unknown keys are errors,
-// so a typo does not silently drop a setting.
-func LoadFile(path string) (*Project, error) {
+func loadFile(path string) (*Project, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -155,7 +140,8 @@ func LoadFile(path string) (*Project, error) {
 	return Parse(path, b)
 }
 
-// Parse is LoadFile for content that is not (yet) in the file.
+// Parse reads and validates the content b of the project file path. Unknown
+// keys are errors, so a typo does not silently drop a setting.
 func Parse(path string, b []byte) (*Project, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
@@ -269,8 +255,8 @@ func (p *Project) validate(stem string) []error {
 			bad("dashboard: query %s listed twice", id)
 		default:
 			for _, par := range q.Params {
-				if par.Required && par.Default == nil {
-					bad("dashboard: query %s needs %s, which has no default", id, par.Name)
+				if par.Required {
+					bad("dashboard: query %s needs %s; the page runs it without input", id, par.Name)
 				}
 			}
 		}
@@ -301,21 +287,11 @@ func (p *Project) validateQuery(q *Query) []error {
 		bad("negative cache")
 	}
 
-	// SQL: exactly one read statement; a trailing ; is dropped because the
-	// Oracle driver rejects it.
-	sql := strings.TrimSpace(q.SQL)
-	stmts := sqlsafe.Split(sql, sqlsafe.Oracle)
-	switch len(stmts) {
-	case 0:
-		bad("sql is empty")
-	case 1:
-		st := sqlsafe.Classify(stmts[0], sqlsafe.Oracle)
-		if st.Kind != sqlsafe.Read {
-			bad("sql must be a single SELECT or WITH statement: %s", st.Reason)
-		}
-		q.SQL = stmts[0]
-	default:
-		bad("sql holds %d statements, only one is allowed", len(stmts))
+	sql, err := readStatement(q.SQL)
+	if err != nil {
+		bad("%w", err)
+	} else {
+		q.SQL = sql
 	}
 
 	// parameters
@@ -328,6 +304,9 @@ func (p *Project) validateQuery(q *Query) []error {
 		if strings.Contains(par.Name, "-") {
 			bad("param %s: - is not allowed in a bind variable name", par.Name)
 		}
+		if par.Name == "datasource" || par.Name == "refresh" {
+			bad("param %s: the name has its own meaning in a page's address", par.Name)
+		}
 		up := strings.ToUpper(par.Name)
 		if names[up] {
 			bad("param %s: defined twice (names ignore case)", par.Name)
@@ -337,7 +316,7 @@ func (p *Project) validateQuery(q *Query) []error {
 			bad("param %s: %w", par.Name, e)
 		}
 	}
-	if len(errs) == 0 && len(stmts) == 1 {
+	if len(errs) == 0 {
 		binds := sqlsafe.Binds(q.SQL, sqlsafe.Oracle)
 		for _, b := range binds {
 			if !names[b] {
@@ -456,6 +435,22 @@ func (q *Query) onlyParam() string {
 	return ""
 }
 
+// readStatement checks that sql is exactly one statement that only reads. It
+// drops a trailing ; because the Oracle driver rejects it.
+func readStatement(sql string) (string, error) {
+	stmts := sqlsafe.Split(strings.TrimSpace(sql), sqlsafe.Oracle)
+	switch {
+	case len(stmts) == 0:
+		return "", errors.New("sql is empty")
+	case len(stmts) > 1:
+		return "", fmt.Errorf("sql holds %d statements, only one is allowed", len(stmts))
+	}
+	if st := sqlsafe.Classify(stmts[0], sqlsafe.Oracle); st.Kind != sqlsafe.Read {
+		return "", fmt.Errorf("sql must be a single SELECT or WITH statement: %s", st.Reason)
+	}
+	return stmts[0], nil
+}
+
 // MaxDraftSQL caps the size of an edited statement.
 const MaxDraftSQL = 20000
 
@@ -467,21 +462,14 @@ func (p *Project) DraftQuery(q *Query, sql string) (*Query, error) {
 	if len(sql) > MaxDraftSQL {
 		return nil, fmt.Errorf("sql is longer than %d characters", MaxDraftSQL)
 	}
-	stmts := sqlsafe.Split(strings.TrimSpace(sql), sqlsafe.Oracle)
-	switch {
-	case len(stmts) == 0:
-		return nil, errors.New("sql is empty")
-	case len(stmts) > 1:
-		return nil, fmt.Errorf("sql holds %d statements, only one is allowed", len(stmts))
+	sql, err := readStatement(sql)
+	if err != nil {
+		return nil, err
 	}
-	if st := sqlsafe.Classify(stmts[0], sqlsafe.Oracle); st.Kind != sqlsafe.Read {
-		return nil, fmt.Errorf("only a single SELECT or WITH statement can run: %s", st.Reason)
-	}
-	binds := sqlsafe.Binds(stmts[0], sqlsafe.Oracle)
 	d := *q
-	d.SQL = stmts[0]
+	d.SQL = sql
 	d.Params = nil
-	for _, b := range binds {
+	for _, b := range sqlsafe.Binds(sql, sqlsafe.Oracle) {
 		par := q.Param(b)
 		if par == nil {
 			return nil, fmt.Errorf("sql uses :%s, which is not a param of this query", strings.ToLower(b))

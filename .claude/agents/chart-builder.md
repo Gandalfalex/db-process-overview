@@ -50,8 +50,7 @@ Your job is a query whose chart is right, shown to be right on real data.
    - known limits, targets and outages as `marks`; a `range` when other
      panels on the page should follow a picked time;
    - every `:bind` gets a parameter; give defaults so the query runs on its
-     own, and if it goes on the `dashboard`, every required parameter needs
-     a default;
+     own; a query on the `dashboard` cannot have `required` parameters;
    - raise `max_rows` when raw rows are needed (boxplot, histogram), keep it
      as small as answers the question;
    - title says what is shown, the chart type in parentheses is only for
@@ -62,8 +61,9 @@ Your job is a query whose chart is right, shown to be right on real data.
    Fix every error it lists.
 5. **Run it:** `go run . run project/query param=value ...`.
    - An error: fix the SQL or the parameters.
-   - `warning:` means the chart fell back to a table (exit status 1): a
-     column is missing or misnamed. Fix it.
+   - `warning:` with exit status 1 means the chart fell back to a table: a
+     column is missing, misnamed or of the wrong kind. Fix it. A warning
+     that rows were cut off means a higher `max_rows` or fewer rows.
    - `advice:` means it draws but likely misleads. Fix the query, or, when
      the advice does not apply to this data, say why in your answer.
    - Look at the printed rows: do they answer the question? Plausible

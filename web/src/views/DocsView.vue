@@ -2,6 +2,7 @@
 import { nextTick, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, message } from "../api";
+import FormError from "../components/FormError.vue";
 import { useTitle } from "../title";
 import type { Doc } from "../types";
 import NotFound from "./NotFound.vue";
@@ -9,14 +10,15 @@ import NotFound from "./NotFound.vue";
 const props = defineProps<{ page?: string }>();
 const route = useRoute(), router = useRouter();
 const doc = ref<Doc | null>(null);
-const error = ref("");
+const error = ref(""), unknown = ref(false);
 useTitle(() => doc.value?.title ?? "Docs");
 
 onMounted(async () => {
   try {
     doc.value = await api.doc(props.page ?? "");
   } catch (e) {
-    error.value = e instanceof ApiError && e.status === 404 ? "no such docs page" : message(e);
+    if (e instanceof ApiError && e.status === 404) unknown.value = true;
+    else error.value = message(e);
     return;
   }
   await nextTick();
@@ -31,13 +33,13 @@ function follow(e: MouseEvent) {
   e.preventDefault();
   router.push(href.startsWith("#") ? route.path + href : href);
 }
-const isCurrent = (href: string) => href === (props.page ? "/docs/" + props.page : "/docs");
 </script>
 
 <template>
-  <NotFound v-if="error" :what="error" />
+  <NotFound v-if="unknown" what="no such docs page" />
+  <FormError v-else-if="error" :text="error" title="Could not load" />
   <div v-else-if="doc" class="doc-wrap">
-    <nav class="doc-nav" aria-label="Docs"><RouterLink v-for="p in doc.pages" :key="p.href" :to="p.href" :aria-current="isCurrent(p.href) ? 'page' : undefined">{{ p.title }}</RouterLink></nav>
+    <nav class="doc-nav" aria-label="Docs"><RouterLink v-for="p in doc.pages" :key="p.href" :to="p.href">{{ p.title }}</RouterLink></nav>
     <!-- made by the server from docs/*.md, with raw HTML left out -->
     <article class="doc" @click="follow" v-html="doc.html"></article>
   </div>

@@ -3,6 +3,7 @@
 //	runbook app [-folder dir] [-edit=false]                           open the desktop app (macOS)
 //	runbook serve [-addr 127.0.0.1:8080] [-dir projects] [-env .env] [-edit]   run the HTTP server
 //	runbook check [-dir projects] [-env .env]                         validate the project files
+//	runbook run [-dir projects] [-env .env] project/query [name=value ...]     run one query and check its chart
 //
 // Connection strings come from the environment or from the -env file
 // (KEY=VALUE lines); the environment wins.
@@ -22,7 +23,6 @@ import (
 	"time"
 
 	"runbook/internal/dotenv"
-	"runbook/internal/exec"
 	"runbook/internal/project"
 	"runbook/internal/server"
 )
@@ -114,20 +114,17 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := project.NewStore(*dir, log)
+	ws, err := openWorkspace(*dir, env, false, *cacheRows, log, server.WithEdit(*edit))
 	if err != nil {
 		return err
 	}
+	defer ws.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go store.Watch(ctx, 2*time.Second)
-	go env.Watch(ctx, 2*time.Second)
 
-	ora := exec.NewOracle()
-	defer ora.Close()
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(store.Get, exec.NewCache(ora, *cacheRows), log, server.WithEdit(*edit), server.WithEnv(env.Get), server.WithDocs(docs())),
+		Handler:           ws.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -136,7 +133,7 @@ func serve(args []string) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
-	log.Info("listening", "addr", *addr, "projects", len(store.Get().Projects), "edit", *edit)
+	log.Info("listening", "addr", *addr, "projects", len(ws.store.Get().Projects), "edit", *edit)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

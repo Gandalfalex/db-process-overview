@@ -4,7 +4,10 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +21,7 @@ type Project struct {
 	Datasources       map[string]*Datasource `yaml:"datasources"`
 	DefaultDatasource string                 `yaml:"default_datasource"`
 	// Dashboard lists the queries shown on the main page, in this order.
-	// Each must run without input: every required param needs a default.
+	// Each must run without input, so none may have a required param.
 	Dashboard []string `yaml:"dashboard"`
 	Queries   Queries  `yaml:"queries"`
 	// Pages put queries that belong together on one page, in rows.
@@ -172,19 +175,6 @@ func (p *Project) Page(id string) *Page {
 	return nil
 }
 
-// Queries lists the page's queries, row by row.
-func (pg *Page) Queries(p *Project) []*Query {
-	var out []*Query
-	for _, row := range pg.Rows {
-		for _, ref := range row {
-			if q := p.Query(ref.Query); q != nil {
-				out = append(out, q)
-			}
-		}
-	}
-	return out
-}
-
 // Query finds a query by id.
 func (p *Project) Query(id string) *Query {
 	for _, q := range p.Queries {
@@ -195,16 +185,10 @@ func (p *Project) Query(id string) *Query {
 	return nil
 }
 
-// DatasourceFor picks the data source for a run of q: the requested one,
-// else the query's, else the project default.
+// DatasourceFor picks the data source for a run of q: the one q is pinned
+// to, else the requested one, else the project default.
 func (p *Project) DatasourceFor(q *Query, requested string) (string, *Datasource, error) {
-	name := requested
-	if name == "" {
-		name = q.Datasource
-	}
-	if name == "" {
-		name = p.DefaultDatasource
-	}
+	name := cmp.Or(q.Datasource, requested, p.DefaultDatasource)
 	ds, ok := p.Datasources[name]
 	if !ok {
 		return "", nil, fmt.Errorf("unknown data source %q (%s)", name, strings.Join(p.DatasourceNames(), ", "))
@@ -228,19 +212,8 @@ func (q *Query) Limits(ds *Datasource) (maxRows int, cache time.Duration) {
 	return maxRows, cache
 }
 
-// DashboardQueries are the queries of the main page, in the listed order.
-func (p *Project) DashboardQueries() []*Query {
-	var out []*Query
-	for _, id := range p.Dashboard {
-		if q := p.Query(id); q != nil {
-			out = append(out, q)
-		}
-	}
-	return out
-}
-
 // DatasourceNames lists the data source names, sorted.
-func (p *Project) DatasourceNames() []string { return sortedKeys(p.Datasources) }
+func (p *Project) DatasourceNames() []string { return slices.Sorted(maps.Keys(p.Datasources)) }
 
 // Param finds a parameter by name, ignoring case.
 func (q *Query) Param(name string) *Param {

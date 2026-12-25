@@ -30,7 +30,7 @@ func TestSetQueryRoundTrip(t *testing.T) {
 		return
 	}
 	for _, q := range p.Queries {
-		out, after, err := SetQuery(gallery, src, q, slices.Contains(p.Dashboard, q.ID))
+		out, after, err := reread(SetQuery(gallery, src, q, slices.Contains(p.Dashboard, q.ID)))
 		if err != nil {
 			t.Fatalf("%s: %v", q.ID, err)
 		}
@@ -63,7 +63,7 @@ pages:
 	def, cache := "yes", 5*time.Minute
 	q := &Query{ID: "new", Title: "a: b # c", Params: Params{{Name: "d", Type: TypeInt, Default: ptr("007")}, {Name: "s", Type: TypeString, Default: &def, Options: []string{"yes", "1"}}},
 		Cache: &cache, Link: &Link{Column: "N", Query: "new", Param: "d"}, SQL: "SELECT :d AS n, :s AS s\n\n  -- note\nFROM dual;\n"}
-	out, p, err := SetQuery("demo.yaml", src, q, true)
+	out, p, err := reread(SetQuery("demo.yaml", src, q, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,19 +79,32 @@ pages:
 	}
 	// off the dashboard again, and replaced in place
 	q.SQL, q.Params, q.Link = "SELECT 3 AS n FROM dual", nil, nil
-	out, p, err = SetQuery("demo.yaml", out, q, false)
+	out, p, err = reread(SetQuery("demo.yaml", out, q, false))
 	if err != nil || strings.Contains(string(out), "dashboard") || len(p.Queries) != 3 || !strings.Contains(string(out), "# the end\npages:") {
 		t.Errorf("%v\n%s", err, out)
 	}
 
 	for sql, want := range map[string]string{"DELETE FROM x": "single SELECT", "SELECT :nope FROM dual": "not a param"} {
-		if _, _, err := SetQuery("demo.yaml", src, &Query{ID: "bad", SQL: sql}, false); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := SetQuery("demo.yaml", src, &Query{ID: "bad", SQL: sql}, false); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", sql, err)
 		}
 	}
-	if _, _, err := SetQuery("demo.yaml", []byte("datasources: { prod: { dsn_env: X } }\nqueries: { a: { sql: SELECT 1 FROM dual } }\n"), q, false); err == nil {
+	if _, err := SetQuery("demo.yaml", []byte("datasources: { prod: { dsn_env: X } }\nqueries: { a: { sql: SELECT 1 FROM dual } }\n"), q, false); err == nil {
 		t.Error("spliced into a flow mapping")
 	}
+}
+
+// reread is the project an edit leaves behind.
+func reread(out []byte, err error) ([]byte, *Project, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	name := "demo.yaml"
+	if strings.Contains(string(out), "project: gallery\n") {
+		name = "gallery.yaml"
+	}
+	p, err := Parse(name, out)
+	return out, p, err
 }
 
 func ptr(s string) *string { return &s }
@@ -118,7 +131,7 @@ queries:
 
 func TestSetPages(t *testing.T) {
 	pg := &Page{ID: "both", Title: "Both: one & two", Rows: []Row{{{Query: "one", Width: 2}, {Query: "two", Width: 1}}, {{Query: "three"}}}}
-	out, p, err := SetPage("demo.yaml", []byte(pagesSrc), pg)
+	out, p, err := reread(SetPage("demo.yaml", []byte(pagesSrc), pg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,44 +145,44 @@ func TestSetPages(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	// a second page, then the first changed in place
-	out, _, err = SetPage("demo.yaml", out, &Page{ID: "solo", Title: "solo", Rows: []Row{{{Query: "two"}}}})
+	out, err = SetPage("demo.yaml", out, &Page{ID: "solo", Title: "solo", Rows: []Row{{{Query: "two"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pg.Rows = pg.Rows[:1]
-	out, p, err = SetPage("demo.yaml", out, pg)
+	out, p, err = reread(SetPage("demo.yaml", out, pg))
 	if err != nil || len(p.Pages) != 2 || p.Pages[0].ID != "both" || len(p.Pages[0].Rows) != 1 {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if _, _, err := SetPage("demo.yaml", out, &Page{ID: "bad", Rows: []Row{{{Query: "nope"}}}}); err == nil || !strings.Contains(err.Error(), `"nope" does not exist`) {
+	if _, err := SetPage("demo.yaml", out, &Page{ID: "bad", Rows: []Row{{{Query: "nope"}}}}); err == nil || !strings.Contains(err.Error(), `"nope" does not exist`) {
 		t.Errorf("unknown query: %v", err)
 	}
-	if _, _, err := SetPage("demo.yaml", out, &Page{ID: "wide", Rows: []Row{{{Query: "one", Width: 4}, {Query: "two", Width: 3}}}}); err == nil {
+	if _, err := SetPage("demo.yaml", out, &Page{ID: "wide", Rows: []Row{{{Query: "one", Width: 4}, {Query: "two", Width: 3}}}}); err == nil {
 		t.Error("row wider than 6 saved")
 	}
-	out, p, err = DeletePage("demo.yaml", out, "both")
+	out, p, err = reread(DeletePage("demo.yaml", out, "both"))
 	if err != nil || len(p.Pages) != 1 || strings.Contains(string(out), "\n\n\n") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	out, p, err = DeletePage("demo.yaml", out, "solo")
+	out, p, err = reread(DeletePage("demo.yaml", out, "solo"))
 	if err != nil || len(p.Pages) != 0 || string(out) != pagesSrc {
 		t.Fatalf("not back to the start: %v\n%s", err, out)
 	}
-	if _, _, err := DeletePage("demo.yaml", out, "solo"); err == nil {
+	if _, err := DeletePage("demo.yaml", out, "solo"); err == nil {
 		t.Error("deleted a missing page")
 	}
 }
 
 func TestSetDashboard(t *testing.T) {
-	out, p, err := SetDashboard("demo.yaml", []byte(pagesSrc), []string{"three", "one"})
+	out, p, err := reread(SetDashboard("demo.yaml", []byte(pagesSrc), []string{"three", "one"}))
 	if err != nil || !slices.Equal(p.Dashboard, []string{"three", "one"}) || !strings.Contains(string(out), "dashboard: [three, one]\n\n# the queries") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	out, p, err = SetDashboard("demo.yaml", out, nil)
+	out, p, err = reread(SetDashboard("demo.yaml", out, nil))
 	if err != nil || len(p.Dashboard) != 0 || strings.Contains(string(out), "dashboard") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if _, _, err := SetDashboard("demo.yaml", out, []string{"nope"}); err == nil {
+	if _, err := SetDashboard("demo.yaml", out, []string{"nope"}); err == nil {
 		t.Error("unknown query on the dashboard")
 	}
 }
@@ -182,7 +195,7 @@ func TestSetPageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pg := range p.Pages {
-		out, after, err := SetPage(gallery, src, pg)
+		out, after, err := reread(SetPage(gallery, src, pg))
 		if err != nil || !reflect.DeepEqual(after.Page(pg.ID), pg) {
 			t.Errorf("%s: %v", pg.ID, err)
 		}
@@ -206,7 +219,7 @@ queries:
 		t.Fatalf("%+v %v", list, err)
 	}
 	list = []DatasourceText{list[1], {Name: "test", DSNEnv: "T", MaxRows: "100", Cache: "0s"}}
-	out, p, err := SetDatasources("demo.yaml", src, list, "test")
+	out, p, err := reread(SetDatasources("demo.yaml", src, list, "test"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,13 +229,29 @@ queries:
 	}
 	// a query pinned to a data source keeps it
 	pinned := strings.Replace(string(src), "one: {", "one: { datasource: old,", 1)
-	if _, _, err := SetDatasources("demo.yaml", []byte(pinned), list, "prod"); err == nil || !strings.Contains(err.Error(), `"old" is not defined`) {
+	if _, err := SetDatasources("demo.yaml", []byte(pinned), list, "prod"); err == nil || !strings.Contains(err.Error(), `"old" is not defined`) {
 		t.Errorf("removed a data source in use: %v", err)
 	}
-	if _, _, err := SetDatasources("demo.yaml", src, list, "gone"); err == nil {
+	if _, err := SetDatasources("demo.yaml", src, list, "gone"); err == nil {
 		t.Error("default that is no data source")
 	}
-	if _, _, err := SetDatasources("demo.yaml", src, nil, "prod"); err == nil {
+	if _, err := SetDatasources("demo.yaml", src, nil, "prod"); err == nil {
 		t.Error("no data source at all")
+	}
+}
+
+func TestHasComments(t *testing.T) {
+	src := []byte(`datasources: # by site
+  prod: { dsn_env: P }
+queries:
+  one:
+    chart: table # for now
+  # about two
+  two: { sql: SELECT 1 FROM dual }
+`)
+	for path, want := range map[string]bool{"datasources": true, "queries one": true, "queries two": false, "queries three": false, "pages": false} {
+		if got := HasComments(src, strings.Fields(path)...); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
 	}
 }

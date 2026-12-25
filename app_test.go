@@ -23,10 +23,10 @@ func TestOnlyHost(t *testing.T) {
 	}
 }
 
-func TestOpenWorkspace(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+func TestOpenFolder(t *testing.T) {
+	d := &desk{edit: true, cacheRows: 100, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	dir := t.TempDir()
-	if _, err := openWorkspace(dir, true, 100, log); err == nil {
+	if _, err := d.openFolder(dir); err == nil {
 		t.Error("opened a folder without projects")
 	}
 	src, err := os.ReadFile("projects/examples/gallery.yaml")
@@ -36,7 +36,7 @@ func TestOpenWorkspace(t *testing.T) {
 	checkout := t.TempDir() // projects may be a link
 	os.WriteFile(filepath.Join(checkout, "gallery.yaml"), src, 0o644)
 	os.Symlink(checkout, filepath.Join(dir, "projects"))
-	ws, err := openWorkspace(dir, true, 100, log)
+	ws, err := d.openFolder(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

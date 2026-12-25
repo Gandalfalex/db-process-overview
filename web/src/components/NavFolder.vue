@@ -26,19 +26,17 @@ const folders = computed(() => props.folder.folders.map((f) => {
   const around = !current.value || projectsOf(f).some((p) => p.name === current.value);
   return { f, hidden: searching && !hit, open: searching ? hit : clicked[f.name] ?? around };
 }));
-
-const isAt = (path: string) => (route.path === decodeURI(path) || route.path === path ? "page" : undefined);
 </script>
 
 <template>
   <section v-for="{ p, pages, queries, hidden, open } in projects" v-show="!hidden" :key="p.name" class="nav-project">
-    <h2><RouterLink :to="boardPath(p.name)" :aria-current="isAt(boardPath(p.name))" :title="`All queries of ${p.title || p.name} on one page`">{{ p.title || p.name }}</RouterLink></h2>
+    <h2><RouterLink :to="boardPath(p.name)" :title="`All queries of ${p.title || p.name} on one page`">{{ p.title || p.name }}</RouterLink></h2>
     <ul v-if="open">
       <li v-for="pg in pages" :key="'page ' + pg.id" class="nav-page">
-        <RouterLink :to="pagePath(p.name, pg.id)" :aria-current="isAt(pagePath(p.name, pg.id))">{{ pg.title }}</RouterLink>
+        <RouterLink :to="pagePath(p.name, pg.id)">{{ pg.title }}</RouterLink>
       </li>
       <li v-for="q in queries" :key="q.id">
-        <RouterLink :to="queryPath(p.name, q.id)" :aria-current="isAt(queryPath(p.name, q.id))">{{ q.title }}</RouterLink>
+        <RouterLink :to="queryPath(p.name, q.id)">{{ q.title }}</RouterLink>
       </li>
     </ul>
   </section>

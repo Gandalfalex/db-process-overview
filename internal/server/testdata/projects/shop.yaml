@@ -70,53 +70,6 @@ queries:
       GROUP BY TRUNC(timeean, 'HH24')
       ORDER BY hour
 
-  status-per-hour:
-    title: Status changes per hour
-    description: Stacked by status; a growing share of one status points to a stuck step.
-    params:
-      hours: { type: int, default: 24 }
-    chart: bar
-    x: HOUR
-    y: CNT
-    color: STATUS
-    sql: |
-      SELECT TRUNC(timeean, 'HH24') AS hour, status, COUNT(*) AS cnt
-      FROM transfer_prot
-      WHERE timeean >= SYSDATE - :hours / 24
-      GROUP BY TRUNC(timeean, 'HH24'), status
-      ORDER BY hour, status
-
-  step-durations:
-    title: Time per step
-    description: One point per step; click a point to open that order's protocol.
-    params:
-      days: { type: int, default: 1 }
-    chart: scatter
-    x: TIMEEAN
-    y: MINUTES
-    color: NEXT_STATE
-    link: { column: REF_ID, query: transfer-prot }
-    sql: |
-      SELECT ref_id, next_state, timeean, ROUND((timeneu - timeean) * 1440, 1) AS minutes
-      FROM transfer_prot
-      WHERE timeean >= SYSDATE - :days
-      ORDER BY timeean
-
-  started-heatmap:
-    title: Orders started by day and hour
-    params:
-      days: { type: int, default: 7 }
-    chart: heatmap
-    x: HOUR
-    y: DAY
-    value: STARTED
-    sql: |
-      SELECT TO_CHAR(timeean, 'HH24') AS hour, TO_CHAR(timeean, 'YYYY-MM-DD') AS day,
-             COUNT(DISTINCT ref_id) AS started
-      FROM transfer_prot
-      WHERE status = 100 AND timeean >= TRUNC(SYSDATE) - :days
-      GROUP BY TO_CHAR(timeean, 'HH24'), TO_CHAR(timeean, 'YYYY-MM-DD')
-
   errors-today:
     title: Errors today
     chart: stat

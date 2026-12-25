@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { colorMap, OTHER, PALETTE } from "./palette";
 
 test("both modes have the same slots, all different", () => {
-  expect(PALETTE.light.length).toBe(PALETTE.dark.length);
+  expect([PALETTE.light.length, PALETTE.dark.length]).toEqual([32, 32]);
   for (const p of Object.values(PALETTE)) expect(new Set(p).size).toBe(p.length);
 });
 

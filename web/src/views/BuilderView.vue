@@ -1,95 +1,61 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, ApiError, message } from "../api";
+import { api } from "../api";
 import FormError from "../components/FormError.vue";
+import ProjectCrumb from "../components/ProjectCrumb.vue";
 import ResultView from "../components/ResultView.vue";
 import RunningNote from "../components/RunningNote.vue";
 import { draftFor } from "../drafts";
+import { useAttempt } from "../lib/attempt";
+import { useBinds } from "../lib/binds";
 import { useRun } from "../lib/run";
 import { boardPath, queryLinks, queryPath, returnTo } from "../lib/urls";
-import { app, chartType, findProject } from "../store";
+import { app, chartType, findProject, lost } from "../store";
 import { useTitle } from "../title";
-import type { BuilderInfo, BuildParam, ChartKey } from "../types";
-import { markSaved, markUnsaved, useUnsaved } from "../unsaved";
+import type { BuilderInfo, ChartKey } from "../types";
+import { markSaved, markUnsaved } from "../unsaved";
 import NotFound from "./NotFound.vue";
 
 // The query builder: a query as a form, with a preview, saved to the
 // project's file.
 const props = defineProps<{ project: string; query?: string }>();
 const route = useRoute(), router = useRouter();
-useUnsaved();
 
 const p = computed(() => findProject(props.project));
-const q = computed(() => p.value?.queries.find((x) => x.id === props.query));
 const isNew = computed(() => !props.query);
-const lost = computed(() => (!p.value ? `unknown project ${props.project}` : props.query && !q.value ? `project ${props.project} has no query ${props.query}` : ""));
+const missing = computed(() => lost(props.project, props.query));
 useTitle(() => `${isNew.value ? "New query" : "Edit " + props.query} · ${props.project}`);
 const then = returnTo(route.query.then); // the layout editor that opened this
 
 const info = ref<BuilderInfo | null>(null);
 const form = computed(() => info.value!.form);
-const error = ref("");
-const saving = ref(false);
+const { error, busy, attempt } = useAttempt(info);
+const { sync, syncSoon } = useBinds(() => form.value);
 const savedTitle = ref("");
 const titleInput = ref<HTMLInputElement>();
 
 onMounted(async () => {
   const draft = draftFor(props.project, props.query ?? "");
-  if (lost.value) return;
-  try {
-    info.value = await api.builder(props.project, props.query ?? "");
-  } catch (e) {
-    error.value = message(e);
-    return;
-  }
+  if (missing.value) return;
+  await attempt(async () => { info.value = await api.builder(props.project, props.query ?? ""); });
+  if (!info.value) return;
   savedTitle.value = form.value.title || form.value.id;
   if (draft !== null && draft !== form.value.sql) {
     form.value.sql = draft;
     markUnsaved();
-    syncParams();
+    sync();
   }
 });
 watch(titleInput, (el) => { if (isNew.value) el?.focus(); });
 
-// --- the parameters follow the :binds of the SQL; the server reads them,
-// it knows strings and comments
-
-const parked = new Map<string, BuildParam>(); // whose bind is gone for now: they keep their settings
-let timer = 0, asked = 0;
-async function syncParams() {
-  const mine = ++asked;
-  let names: string[];
-  try {
-    names = await api.binds(form.value.sql);
-  } catch {
-    return; // saving and previewing say what is wrong
-  }
-  if (mine !== asked) return;
-  const have = form.value.params;
-  for (const x of have) if (!names.includes(x.name.toLowerCase())) parked.set(x.name.toLowerCase(), x);
-  const kept = have.filter((x) => names.includes(x.name.toLowerCase()));
-  for (const name of names) {
-    if (kept.some((x) => x.name.toLowerCase() === name)) continue;
-    kept.push(parked.get(name) ?? { name, type: "string", label: "", default: "", pattern: "", options: "", test: "", required: false });
-    parked.delete(name);
-  }
-  form.value.params = kept;
-}
-function sqlChanged() {
-  clearTimeout(timer);
-  timer = window.setTimeout(syncParams, 250);
-}
-onUnmounted(() => clearTimeout(timer));
-
-// --- preview and save
-
-const uses = (key: ChartKey) => chartType(form.value.chart).keys.includes(key);
 const chart = computed(() => chartType(form.value.chart));
+const uses = (key: ChartKey) => chart.value.keys.includes(key);
+const link = computed(() => queryLinks(p.value!));
 const dateParams = computed(() => [...new Set([...form.value.params, ...p.value!.queries.flatMap((x) => x.params)]
   .filter((x) => x.type === "date" || x.type === "datetime").map((x) => x.name))]);
 function addMark() {
-  (form.value.marks ??= []).push({ axis: chart.value.marks.at(-1)!, from: "", to: "", label: "" });
+  form.value.marks.push({ axis: chart.value.marks.at(-1)!, from: "", to: "", label: "" });
   markUnsaved();
 }
 const run = useRun(undefined, { keep: false });
@@ -99,40 +65,30 @@ watch(result, (r) => { if (r) columns.value = r.columns.map((c) => c.name); });
 // a refused form is said above it; a failed run where its result would be
 const refusal = computed(() => (runError.value?.status === 422 ? runError.value.message : ""));
 
-function preview() {
+async function preview() {
   error.value = "";
   const f = JSON.parse(JSON.stringify(form.value));
-  run.start(() => api.preview(props.project, isNew.value, f));
+  await run.start(() => api.preview(props.project, isNew.value, f));
+  if (refusal.value) scrollTo({ top: 0 });
 }
+const save = () => attempt(async () => {
+  const { id } = await api.saveQuery(props.project, props.query ?? "", info.value!.rev, form.value);
+  markSaved();
+  router.push(then ? `${then}?add=${encodeURIComponent(id)}` : queryPath(props.project, id));
+});
 const submit = (e: Event) => (((e as SubmitEvent).submitter as HTMLButtonElement | null)?.value === "save" ? save() : preview());
-async function save() {
-  error.value = "";
-  saving.value = true;
-  try {
-    const { id } = await api.saveQuery(props.project, props.query ?? "", info.value!.rev, form.value);
-    markSaved();
-    router.push(then ? `${then}?add=${encodeURIComponent(id)}` : queryPath(props.project, id));
-  } catch (e) {
-    error.value = message(e);
-    if (e instanceof ApiError && e.rev) info.value!.rev = e.rev;
-    scrollTo({ top: 0 });
-  } finally {
-    saving.value = false;
-  }
-}
-watch(refusal, (text) => { if (text) scrollTo({ top: 0 }); });
 const cancelTo = computed(() => then || (isNew.value ? boardPath(props.project) : queryPath(props.project, props.query!)));
 </script>
 
 <template>
-  <NotFound v-if="lost" :what="lost" />
+  <NotFound v-if="missing" :what="missing" />
   <template v-else-if="p">
     <header class="qhead">
-      <p class="crumb"><RouterLink :to="boardPath(p.name)">{{ p.title || p.name }}</RouterLink></p>
+      <ProjectCrumb :project="p" />
       <h1>{{ isNew ? "New query" : `Edit “${savedTitle || query}”` }}</h1>
     </header>
     <FormError :text="error || refusal" />
-    <form v-if="info" class="form builder" @submit.prevent="submit" @input="markUnsaved" @change="markUnsaved"
+    <form v-if="info" class="form" @submit.prevent="submit" @input="markUnsaved"
       @keydown.enter.meta.prevent="preview" @keydown.enter.ctrl.prevent="preview">
       <p v-if="info.comments" class="warn">This query has comments in the YAML file. Saving here drops those inside the query; comments in the SQL and in the rest of the file stay.</p>
       <fieldset><legend>Query</legend>
@@ -142,7 +98,7 @@ const cancelTo = computed(() => then || (isNew.value ? boardPath(props.project) 
           <label>Data source<select v-model="form.datasource"><option value="">project default ({{ p.default_datasource }})</option><option v-for="d in p.datasources" :key="d" :value="d">always {{ d }}</option></select></label>
           <label class="two">Description<input v-model="form.description"></label>
         </div>
-        <label class="spaced">SQL: one SELECT or WITH; write :name for a parameter<textarea v-model="form.sql" name="sql" rows="12" spellcheck="false" @input="sqlChanged"></textarea></label>
+        <label class="spaced">SQL: one SELECT or WITH; write :name for a parameter<textarea v-model="form.sql" name="sql" rows="12" spellcheck="false" @input="syncSoon"></textarea></label>
       </fieldset>
       <fieldset><legend>Parameters</legend>
         <p v-if="!form.params.length" class="muted">None. Write for example <code>WHERE order_id = :order_id</code> in the SQL and the parameter appears here.</p>
@@ -176,7 +132,7 @@ const cancelTo = computed(() => then || (isNew.value ? boardPath(props.project) 
             <label>At, or from<input v-model="m.from" :placeholder="m.axis === 'y' ? '60' : '2026-01-31 14:00'"></label>
             <label>To (makes a band)<input v-model="m.to"></label>
             <label>Label<input v-model="m.label" :placeholder="m.axis === 'y' ? 'SLA' : 'outage'"></label>
-            <button type="button" class="l-btn" title="Remove" aria-label="Remove line or band" @click="form.marks!.splice(i, 1); markUnsaved()">×</button>
+            <button type="button" class="l-btn" title="Remove" aria-label="Remove line or band" @click="form.marks.splice(i, 1); markUnsaved()">×</button>
           </div>
           <p><button type="button" class="link" @click="addMark">+ Line or band</button></p>
         </template>
@@ -199,7 +155,7 @@ const cancelTo = computed(() => then || (isNew.value ? boardPath(props.project) 
       <div class="b-actions">
         <!-- first, so that Enter in a field previews -->
         <button title="Cmd+Enter" :class="{ busy: run.running.value }">Preview</button>
-        <button class="main" value="save" :class="{ busy: saving }" :disabled="saving">Save</button>
+        <button class="main" value="save" :class="{ busy }" :disabled="busy">Save</button>
         <RouterLink :to="cancelTo">Cancel</RouterLink>
         <span v-if="then" class="muted">After saving, back to the layout with this query added.</span>
         <span class="muted">Saves to {{ info.file }}</span>
@@ -208,8 +164,8 @@ const cancelTo = computed(() => then || (isNew.value ? boardPath(props.project) 
     <template v-if="slow || result || (runError && !refusal)">
       <h2>Preview</h2>
       <div v-if="slow" class="card"><RunningNote :run="run" :chart="form.chart" /></div>
-      <div v-else-if="runError" class="card error"><strong>Query failed</strong><pre>{{ runError.message }}</pre></div>
-      <div v-else-if="result" class="card result"><ResultView :title="form.title" :result="result" :link="queryLinks(p)" @refresh="preview" /></div>
+      <FormError v-else-if="runError" :text="runError.message" title="Query failed" />
+      <div v-else-if="result" class="card"><ResultView :title="form.title" :result="result" :link="link" @refresh="preview" /></div>
     </template>
   </template>
 </template>

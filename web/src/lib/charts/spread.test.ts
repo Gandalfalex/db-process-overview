@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { spread } from "./graph";
+import { spread } from "./spread";
 
 test("nodes fill the box, connected ones closer, always the same", () => {
   const names = ["a", "b", "c", "d", "e", "f"];

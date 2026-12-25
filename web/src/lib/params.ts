@@ -1,7 +1,7 @@
-import type { Param, Query } from "../types";
-import type { Values } from "./urls";
+import type { Param, Query, Values } from "../types";
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** Parameter names mean the same in any case, as in Oracle. */
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** A value by parameter name, in any case. */
 export function lookup(values: Values, name: string) {

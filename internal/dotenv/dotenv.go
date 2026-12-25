@@ -7,7 +7,6 @@ package dotenv
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // Env is the process environment plus one .env file, reread when it
@@ -59,21 +57,6 @@ func (e *Env) Get(key string) string {
 		return v
 	}
 	return (*e.vals.Load())[key]
-}
-
-// Watch rereads the file when it changes, checking every interval, until
-// ctx ends. A file that no longer parses keeps the last good values.
-func (e *Env) Watch(ctx context.Context, interval time.Duration) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			e.reloadIfChanged()
-		}
-	}
 }
 
 // FromProcess reports whether the real environment sets key; it then wins
@@ -134,7 +117,9 @@ func (e *Env) Set(key, val string) error {
 	return nil
 }
 
-func (e *Env) reloadIfChanged() {
+// Reload takes over a changed file. One that does not parse is rejected and
+// keeps the last good values.
+func (e *Env) Reload() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reload()
@@ -143,30 +128,31 @@ func (e *Env) reloadIfChanged() {
 func (e *Env) reload() {
 	vals, sum, err := read(e.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		vals, sum, err = map[string]string{}, [32]byte{}, nil
-	}
-	if err != nil {
-		e.log.Error("env file rejected, keeping the last good version", "path", e.path, "err", err)
-		return
+		vals, err = map[string]string{}, nil
 	}
 	if sum == e.sum {
 		return
 	}
 	e.sum = sum
+	if err != nil {
+		e.log.Error("env file rejected, keeping the last good version", "path", e.path, "err", err)
+		return
+	}
 	e.vals.Store(&vals)
 	e.log.Info("env file reloaded", "path", e.path, "variables", len(vals))
 }
 
+// read returns the hash of the file also when it does not parse.
 func read(path string) (map[string]string, [32]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, [32]byte{}, err
 	}
-	vals, err := Parse(bytes.NewReader(b))
+	vals, err := parse(bytes.NewReader(b))
 	if err != nil {
-		return nil, [32]byte{}, fmt.Errorf("%s: %w", path, err)
+		err = fmt.Errorf("%s: %w", path, err)
 	}
-	return vals, sha256.Sum256(b), nil
+	return vals, sha256.Sum256(b), err
 }
 
 // The file holds passwords; say so when others can read it.
@@ -178,7 +164,7 @@ func warnPermissions(path string, log *slog.Logger) {
 
 var keyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Parse reads KEY=VALUE lines. Blank lines and lines starting with # are
+// parse reads KEY=VALUE lines. Blank lines and lines starting with # are
 // skipped, an "export " prefix is allowed. Values may be
 //
 //	unquoted  KEY=oracle://u:p@host/svc   (trimmed; " #" starts a comment)
@@ -186,7 +172,7 @@ var keyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 //	"double"  with \n, \t, \" and \\ escapes
 //
 // No variable expansion: a $ in a password stays a $.
-func Parse(r io.Reader) (map[string]string, error) {
+func parse(r io.Reader) (map[string]string, error) {
 	out := map[string]string{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
