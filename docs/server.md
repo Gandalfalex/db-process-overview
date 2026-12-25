@@ -10,9 +10,10 @@
 | `runbook run [-dir projects] [-env .env] [-ds name] [-rows 10] [-json] project/query [param=value ...]` | run one query in the terminal, see [Checking a chart](charts.md#checking-a-chart) |
 
 ```sh
-go run . check                              # validate projects/
+make build                                  # needs Go and Node.js
+./runbook check                             # validate projects/
 cp .env.example .env && chmod 600 .env      # fill in the connection strings
-go run . serve -dir projects                # add -edit to allow drafts
+./runbook serve -dir projects               # add -edit to allow drafts
 ```
 
 `serve` listens on 127.0.0.1:8080. There is no login: with `-addr :8080`
@@ -33,17 +34,24 @@ curl -s -X POST localhost:8080/api/projects/shop/queries/transfer-prot/run \
 | --- | --- |
 | `GET /api/projects` | projects with their queries and parameters (no connection strings) |
 | `POST /api/projects/{p}/queries/{q}/run` | body `{"params":{…},"datasource":"…","refresh":false}`; returns columns, rows, truncated, duration_ms, cached, fetched_at, chart, link, url, warnings |
-| `GET /` | main page |
-| `GET /p/{p}?params` | project page |
-| `GET /p/{p}/{page}?params` | a page from the project file |
-| `GET /q/{p}/{q}?params` | query page; this URL goes into the ticket |
-| `POST /q/{p}/{q}/draft` | run edited SQL once (only with `-edit`, same-origin) |
-| `GET /panel/{token}` | a panel that was still running when its page was sent |
-| `POST /panel/{token}/cancel` | stop that run (same-origin) |
+| `GET /api/projects/{p}/queries/{q}/sql` | the statement, and its parts with the bind variables marked |
+| `GET /api/runs/{token}` | the result of a run started with `"async":true` that was not done at once; 202 with the token while it still runs |
+| `POST /api/runs/{token}/cancel` | stop that run (same-origin) |
+| `POST /api/projects/{p}/queries/{q}/draft` | run edited SQL once (only with `-edit`, same-origin) |
+| `GET /api/app` | what the frontend needs to start: folders, projects, chart types, which features are on |
 | `GET /healthz` | liveness |
 
+The app has more endpoints for its builders, settings and docs,
+registered in `internal/server`. They change with the
+frontend, so don't build on them.
+
+Every other address (`/`, `/p/{p}`, `/p/{p}/{page}`, `/q/{p}/{q}`) returns
+the frontend, which reads the address and calls the API. The addresses are
+stable: `/q/{p}/{q}?params` is the one that goes into a ticket.
+
 Status codes: 404 unknown project or query, 400 bad body or data source,
-422 invalid parameters (`fields` per parameter), 503 connection variable
+409 cancelled, or the project file changed since it was read (`rev` is its
+current revision), 422 invalid parameters (`fields` per parameter), 503 connection variable
 not set, 502 Oracle error, 504 timeout.
 
 Numbers come back as exact decimal text, so IDs above 2^53 stay intact.

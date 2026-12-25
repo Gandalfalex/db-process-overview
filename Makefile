@@ -6,13 +6,32 @@ DEV_DB      := runbook-oracle
 DEV_DSN     := oracle://runbook_ro:runbook_ro@127.0.0.1:1522/FREEPDB1
 DEV_IMAGE   := gvenzl/oracle-free:23-slim-faststart
 
-.PHONY: app run-app build test vet check serve dev-db-up dev-db-down dev-db-refresh dev-db-reset test-integration clean
+.PHONY: ui ui-dev ui-test app run-app build test vet check serve dev-db-up dev-db-down dev-db-refresh dev-db-reset test-integration clean
 
-build:
+build: ui
 	go build -trimpath -o $(BIN) .
 
-test:
+test: ui-test
 	go test ./...
+
+## ui: build the frontend into web/dist, which the binary embeds; does
+## nothing when no source changed
+ui: web/dist/index.html
+
+web/dist/index.html: web/node_modules/.package-lock.json $(shell find web/src) web/index.html web/vite.config.ts web/tsconfig.json
+	cd web && npm run build
+	@touch $@
+
+web/node_modules/.package-lock.json: web/package.json web/package-lock.json
+	cd web && npm ci
+	@touch $@
+
+## ui-dev: the frontend with hot reload on :5173; needs "make serve"
+ui-dev: web/node_modules/.package-lock.json
+	cd web && npm run dev
+
+ui-test: web/node_modules/.package-lock.json
+	cd web && npm run check && npm test
 
 vet:
 	go vet ./...
@@ -30,11 +49,11 @@ app: build
 	codesign --force --sign - runbook.app
 
 ## run-app: the desktop app on this folder and the local dev database
-run-app:
+run-app: ui
 	SHOP_PROD_DSN=$(DEV_DSN) SHOP_TEST_DSN=$(DEV_DSN) go run . app -folder "$(CURDIR)"
 
 ## serve: run against the local dev database
-serve:
+serve: ui
 	SHOP_PROD_DSN=$(DEV_DSN) SHOP_TEST_DSN=$(DEV_DSN) go run . serve -edit
 
 ## dev-db-up: start (or create) the local Oracle; first start seeds it

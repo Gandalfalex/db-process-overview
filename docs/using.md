@@ -49,17 +49,19 @@ Enter opens the first hit, Esc clears.
 - **SQL:** every query shows its statement under **SQL**, each bind
   variable marked and, after a run, the value it ran with.
 - **Charts:** hover for the values; see [Charts](charts.md).
+- **Time range:** where a chart says so, drag over it to look at that time
+  only. Every query on the page that takes a time range follows; **Clear
+  range** or Back undoes it.
 - **Dark mode:** the switch at the bottom of the sidebar (Auto, Light,
   Dark). Auto follows the system. Charts redraw in the new colours at once.
 
 ## Loading
 
-Pages are sent right away and fill in as their queries finish. A page
-waits at most 50 ms, enough for cached results; panels done by then are in
-the page, the others show **Running…** and appear when their query is
-done. A query keeps running when its page has been sent (up to the data
-source's timeout), and its result goes to the cache, so it never runs
-twice. **Cancel** beside "Running…" stops it in the database.
+Pages show right away and fill in as their queries finish, up to four at a
+time per page; the others show **Running…** and appear when their query is
+done. A query keeps running when you leave its page (up to the data
+source's timeout), and its result goes to the cache, so coming back does
+not run it twice. Drafts and previews are stopped instead. **Cancel** beside "Running…" stops it in the database.
 
 ## Row cap
 

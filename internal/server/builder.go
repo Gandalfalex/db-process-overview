@@ -1,13 +1,13 @@
 package server
 
 import (
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,105 +36,181 @@ type Files struct {
 func WithBuilder(f Files) Option { return func(s *Server) { s.files = &f } }
 
 func (s *Server) builderRoutes() {
-	s.mux.HandleFunc("GET /new", s.newProjectPage)
-	s.mux.HandleFunc("POST /new", s.own(s.createProject))
-	s.mux.HandleFunc("GET /connections", s.connectionsPage)
-	s.mux.HandleFunc("POST /connections", s.own(s.saveConnection))
-	s.mux.HandleFunc("GET /build/{p}", s.builderPage)
-	s.mux.HandleFunc("GET /build/{p}/{q}", s.builderPage)
-	s.mux.HandleFunc("POST /build/{p}", s.own(s.builderPost))
-	s.mux.HandleFunc("POST /build/{p}/{q}", s.own(s.builderPost))
-	s.mux.HandleFunc("POST /binds", s.own(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /api/projects", s.own(s.createProject))
+	s.mux.HandleFunc("GET /api/projects/{p}/builder", s.builderForm)
+	s.mux.HandleFunc("GET /api/projects/{p}/queries/{q}/builder", s.builderForm)
+	s.mux.HandleFunc("POST /api/projects/{p}/preview", s.own(s.preview))
+	s.mux.HandleFunc("POST /api/projects/{p}/queries", s.own(s.saveQuery))
+	s.mux.HandleFunc("PUT /api/projects/{p}/queries/{q}", s.own(s.saveQuery))
+	s.mux.HandleFunc("POST /api/binds", s.own(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SQL string `json:"sql"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
 		names := []string{}
-		for _, b := range sqlsafe.Binds(r.PostForm.Get("sql"), sqlsafe.Oracle) {
+		for _, b := range sqlsafe.Binds(req.SQL, sqlsafe.Oracle) {
 			names = append(names, strings.ToLower(b))
 		}
 		writeJSON(w, http.StatusOK, names)
 	}))
 }
 
-// own accepts form posts from this site's own pages only.
-func (s *Server) own(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !sameOrigin(r) {
-			http.Error(w, "only accepted from runbook's own pages", http.StatusForbidden)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		next(posted{w}, r)
-	}
+// --- changing a project file
+
+// revision identifies the content of a file. A form carries the one it was
+// opened with, so a change made meanwhile is not overwritten unseen.
+func revision(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
-// posted marks a response to a form: a page rendered into it (a preview,
-// a refused save) still holds what was typed and is not saved yet.
-type posted struct{ http.ResponseWriter }
+// changeFile applies edit to p's file and takes the result over, or answers
+// with the reason why not. rev is the file as the form knew it.
+func (s *Server) changeFile(w http.ResponseWriter, p *project.Project, rev string, edit func(src []byte) ([]byte, error)) bool {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	src, err := os.ReadFile(p.File)
+	if err != nil {
+		s.refuse(w, p, http.StatusInternalServerError, err)
+		return false
+	}
+	if now := revision(src); now != rev {
+		writeJSON(w, http.StatusConflict, errorResponse{Rev: now, Error: fmt.Sprintf(
+			"%s changed since this form was opened. Nothing was saved. Save again to write this version", filepath.Base(p.File))})
+		return false
+	}
+	out, err := edit(src)
+	if err != nil {
+		s.refuse(w, p, http.StatusUnprocessableEntity, err)
+		return false
+	}
+	if err := project.WriteFile(p.File, out, false); err != nil {
+		s.refuse(w, p, http.StatusInternalServerError, err)
+		return false
+	}
+	s.files.Reload()
+	return true
+}
+
+// refuse answers with err; the file's path in it says nothing new.
+func (s *Server) refuse(w http.ResponseWriter, p *project.Project, status int, err error) {
+	writeError(w, status, "%s", strings.ReplaceAll(err.Error(), p.File+": ", ""))
+}
 
 // --- query builder
 
-// buildForm is the query form as typed, so nothing is lost on an error.
-type buildForm struct {
-	Project *project.Project
-	New     bool
-	Action  string
-	Error   string
-	Rev     string // the file as it was when the form was opened
-	Then    string // the layout editor that opened it; saving returns there
+// queryForm is the query form as typed: what is saved is checked on the
+// way into the file.
+type queryForm struct {
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Datasource  string       `json:"datasource"`
+	SQL         string       `json:"sql"`
+	Chart       string       `json:"chart"`
+	X           string       `json:"x"`
+	XEnd        string       `json:"x_end"`
+	Y           string       `json:"y"` // comma-separated
+	Color       string       `json:"color"`
+	Value       string       `json:"value"`
+	Line        string       `json:"line"` // comma-separated
+	Marks       []buildMark  `json:"marks"`
+	RangeFrom   string       `json:"range_from"`
+	RangeTo     string       `json:"range_to"`
+	LinkColumn  string       `json:"link_column"`
+	LinkQuery   string       `json:"link_query"`
+	LinkParam   string       `json:"link_param"`
+	MaxRows     string       `json:"max_rows"`
+	Cache       string       `json:"cache"`
+	Dashboard   bool         `json:"dashboard"`
+	Params      []buildParam `json:"params"`
+}
 
-	ID, Title, Description, Datasource, SQL     string
-	Chart, X, XEnd, Y, Color, Value             string
-	LinkColumn, LinkQuery, LinkParam            string
-	MaxRows, Cache                              string
-	Dashboard                                   bool
-	Params                                      []buildParam
-	Columns                                     string // of the last preview, comma-separated
-	Comments                                    bool   // the entry holds comments, which saving drops
-	ChartTypes, ParamTypes, Datasources, Others []string
+type buildMark struct {
+	Axis  string `json:"axis"` // x or y
+	From  string `json:"from"`
+	To    string `json:"to"` // "" for a line
+	Label string `json:"label"`
 }
 
 type buildParam struct {
-	Name, Type, Label, Default, Pattern, Options, Test string
-	Required                                           bool
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Label    string `json:"label"`
+	Default  string `json:"default"`
+	Pattern  string `json:"pattern"`
+	Options  string `json:"options"` // comma-separated
+	Test     string `json:"test"`    // for the preview, not saved
+	Required bool   `json:"required"`
 }
 
-// ColumnList are the result columns to suggest.
-func (f *buildForm) ColumnList() []string { return splitCSV(f.Columns) }
+type builderResponse struct {
+	Rev        string    `json:"rev"`
+	File       string    `json:"file"`
+	Comments   bool      `json:"comments"` // the entry holds comments, which saving drops
+	ParamTypes []string  `json:"param_types"`
+	Form       queryForm `json:"form"`
+}
 
-// Uses is the chart types that read a key, for showing its field.
-func (f *buildForm) Uses(key string) string {
-	var out []string
-	for _, t := range f.ChartTypes {
-		if slices.Contains(project.ChartKeys(t), key) {
-			out = append(out, t)
+type saveQueryRequest struct {
+	Rev  string    `json:"rev"`
+	Form queryForm `json:"form"`
+}
+
+// saved names what was written, for the page to go to.
+type saved struct {
+	ID string `json:"id"`
+}
+
+// builderForm is the form of a saved query, or an empty one.
+func (s *Server) builderForm(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	var q *project.Query
+	if r.PathValue("q") != "" {
+		if p, q, ok = s.lookup(w, r); !ok {
+			return
 		}
 	}
-	return strings.Join(out, " ")
-}
-
-func (s *Server) newForm(p *project.Project, id string) *buildForm {
-	f := &buildForm{Project: p, New: id == "", ID: id, Action: buildURL(p.Name, id), Chart: project.ChartTable,
-		ChartTypes: project.ChartTypes(), ParamTypes: project.ParamTypes(), Datasources: p.DatasourceNames()}
-	for _, q := range p.Queries {
-		f.Others = append(f.Others, q.ID)
+	src, err := os.ReadFile(p.File)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
 	}
-	return f
-}
-
-func buildURL(p, q string) string {
-	u := "/build/" + url.PathEscape(p)
-	if q != "" {
-		u += "/" + url.PathEscape(q)
+	out := builderResponse{Rev: revision(src), File: p.File, ParamTypes: project.ParamTypes(),
+		Form: queryForm{Chart: project.ChartTable, Params: []buildParam{}, Marks: []buildMark{}}}
+	if q != nil {
+		out.Form.load(p, q)
+		out.Comments = project.QueryHasComments(src, q.ID)
 	}
-	return u
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
 }
 
-func (f *buildForm) load(p *project.Project, q *project.Query) {
-	f.Title, f.Description, f.Datasource, f.SQL = q.Title, q.Description, q.Datasource, q.SQL
+// load fills the form from a saved query.
+func (f *queryForm) load(p *project.Project, q *project.Query) {
+	f.ID, f.Title, f.Description, f.Datasource, f.SQL = q.ID, q.Title, q.Description, q.Datasource, q.SQL
 	f.Chart, f.X, f.XEnd, f.Y, f.Color, f.Value = q.Chart, q.X, q.XEnd, joinCSV(q.Y), q.Color, q.Value
+	f.Line = joinCSV(q.Line)
+	for _, m := range q.Marks {
+		b := buildMark{Axis: "y", Label: m.Label}
+		at := m.Y
+		if len(m.X) > 0 {
+			b.Axis, at = "x", m.X
+		}
+		b.From = at[0]
+		if len(at) > 1 {
+			b.To = at[1]
+		}
+		f.Marks = append(f.Marks, b)
+	}
+	if q.Range != nil {
+		f.RangeFrom, f.RangeTo = q.Range.From, q.Range.To
+	}
 	if q.Link != nil {
 		f.LinkColumn, f.LinkQuery, f.LinkParam = q.Link.Column, q.Link.Query, q.Link.Param
 	}
@@ -154,36 +230,31 @@ func (f *buildForm) load(p *project.Project, q *project.Query) {
 	}
 }
 
-func (f *buildForm) read(v url.Values) {
-	get := func(k string) string { return strings.TrimSpace(v.Get(k)) }
-	if f.New {
-		f.ID = get("id")
+// clean trims what was typed and makes the params those the SQL uses.
+func (f *queryForm) clean() {
+	for _, v := range []*string{&f.ID, &f.Title, &f.Description, &f.Datasource, &f.Chart, &f.X, &f.XEnd, &f.Y, &f.Color, &f.Value,
+		&f.LinkColumn, &f.LinkQuery, &f.LinkParam, &f.MaxRows, &f.Cache, &f.Line, &f.RangeFrom, &f.RangeTo} {
+		*v = strings.TrimSpace(*v)
 	}
-	f.Title, f.Description, f.Datasource = get("title"), get("description"), get("datasource")
-	f.SQL = strings.ReplaceAll(v.Get("sql"), "\r\n", "\n")
-	f.Chart, f.X, f.XEnd, f.Y, f.Color, f.Value = get("chart"), get("x"), get("x_end"), get("y"), get("color"), get("value")
-	f.LinkColumn, f.LinkQuery, f.LinkParam = get("link_column"), get("link_query"), get("link_param")
-	f.MaxRows, f.Cache, f.Rev, f.Columns = get("max_rows"), get("cache"), v.Get("rev"), get("columns")
-	f.Then = returnTo(v.Get("then"))
-	f.Dashboard, f.Comments = v.Has("dashboard"), v.Has("comments")
-	at := func(k string, i int) string {
-		if l := v[k]; i < len(l) {
-			return strings.TrimSpace(l[i])
+	for i := range f.Marks {
+		m := &f.Marks[i]
+		m.From, m.To, m.Label = strings.TrimSpace(m.From), strings.TrimSpace(m.To), strings.TrimSpace(m.Label)
+	}
+	// rows left empty are not meant
+	f.Marks = slices.DeleteFunc(f.Marks, func(m buildMark) bool { return m.From == "" && m.To == "" && m.Label == "" })
+	for i := range f.Params {
+		b := &f.Params[i]
+		for _, v := range []*string{&b.Name, &b.Type, &b.Label, &b.Default, &b.Pattern, &b.Options, &b.Test} {
+			*v = strings.TrimSpace(*v)
 		}
-		return ""
 	}
-	f.Params = nil
-	for i := range v["p_name"] {
-		f.Params = append(f.Params, buildParam{Name: at("p_name", i), Type: at("p_type", i), Label: at("p_label", i),
-			Default: at("p_default", i), Pattern: at("p_pattern", i), Options: at("p_options", i), Test: at("p_test", i),
-			Required: at("p_required", i) == "yes"})
-	}
+	f.SQL = strings.ReplaceAll(f.SQL, "\r\n", "\n")
 	f.syncParams()
 }
 
 // syncParams makes the params those the SQL uses: known ones keep their
 // settings and order, new ones are added, others go.
-func (f *buildForm) syncParams() {
+func (f *queryForm) syncParams() {
 	binds := sqlsafe.Binds(f.SQL, sqlsafe.Oracle)
 	f.Params = slices.DeleteFunc(f.Params, func(p buildParam) bool { return !slices.Contains(binds, strings.ToUpper(p.Name)) })
 	for _, b := range binds {
@@ -195,7 +266,7 @@ func (f *buildForm) syncParams() {
 
 // query turns the form into a query; the project file's rules are checked
 // when it is put into the file.
-func (f *buildForm) query() (*project.Query, error) {
+func (f *queryForm) query() (*project.Query, error) {
 	if len(f.SQL) > project.MaxDraftSQL {
 		return nil, fmt.Errorf("sql is longer than %d characters", project.MaxDraftSQL)
 	}
@@ -216,7 +287,31 @@ func (f *buildForm) query() (*project.Query, error) {
 			q.Color = f.Color
 		case "value":
 			q.Value = f.Value
+		case "line":
+			q.Line = splitCSV(f.Line)
 		}
+	}
+	for _, m := range f.Marks {
+		if !slices.Contains(project.MarkAxes(f.Chart), m.Axis) {
+			continue
+		}
+		if m.From == "" {
+			return nil, fmt.Errorf("the line or band %q needs a value", cmp.Or(m.Label, m.To))
+		}
+		at := project.StringList{m.From}
+		if m.To != "" {
+			at = append(at, m.To)
+		}
+		mark := project.Mark{Label: m.Label}
+		if m.Axis == "x" {
+			mark.X = at
+		} else {
+			mark.Y = at
+		}
+		q.Marks = append(q.Marks, mark)
+	}
+	if project.HasRange(f.Chart) && (f.RangeFrom != "" || f.RangeTo != "") {
+		q.Range = &project.Range{From: f.RangeFrom, To: f.RangeTo}
 	}
 	if f.LinkQuery != "" || f.LinkColumn != "" {
 		q.Link = &project.Link{Column: f.LinkColumn, Query: f.LinkQuery, Param: f.LinkParam}
@@ -245,385 +340,126 @@ func (f *buildForm) query() (*project.Query, error) {
 	return q, nil
 }
 
-func (s *Server) builderTarget(w http.ResponseWriter, r *http.Request) (*project.Set, *project.Project, *project.Query, bool) {
-	set := s.projects()
-	if r.PathValue("q") != "" {
-		p, q, ok := s.lookup(w, set, r)
-		return set, p, q, ok
-	}
-	p := set.Project(r.PathValue("p"))
-	if p == nil {
-		s.notFound(w, "unknown project "+r.PathValue("p"))
-	}
-	return set, p, nil, p != nil
-}
-
-func (s *Server) builderPage(w http.ResponseWriter, r *http.Request) {
-	set, p, q, ok := s.builderTarget(w, r)
+// saveQuery adds a query (POST) or replaces one (PUT).
+func (s *Server) saveQuery(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
 	if !ok {
 		return
 	}
-	f := s.openForm(p, q)
-	f.Then = returnTo(r.URL.Query().Get("then"))
-	s.renderBuilder(w, r, http.StatusOK, set, f, nil)
-}
-
-// openForm is the form of a saved query, or an empty one.
-func (s *Server) openForm(p *project.Project, q *project.Query) *buildForm {
-	id := ""
-	if q != nil {
-		id = q.ID
-	}
-	f := s.newForm(p, id)
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		f.Error = err.Error()
-		return f
-	}
-	f.Rev = revision(src)
-	if q != nil {
-		f.load(p, q)
-		f.Comments = project.QueryHasComments(src, q.ID)
-	}
-	return f
-}
-
-func revision(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
-}
-
-func (s *Server) renderBuilder(w http.ResponseWriter, r *http.Request, status int, set *project.Set, f *buildForm, pn *panel) {
-	title := "New query"
-	if !f.New {
-		title = "Edit " + f.ID
-	}
-	d := &pageData{Title: title + " · " + f.Project.Name, Projects: set.Projects, Root: set.Root, Project: f.Project, Builder: f}
-	if pn != nil {
-		d.Panels = []*panel{pn}
-	}
-	s.finish(d, r)
-	s.render(w, status, d)
-}
-
-// builderPost handles the form's buttons: preview, save, and open (from the
-// draft editor: continue here with the edited SQL).
-func (s *Server) builderPost(w http.ResponseWriter, r *http.Request) {
-	set, p, old, ok := s.builderTarget(w, r)
-	if !ok {
-		return
-	}
-	do := r.PostForm.Get("do")
-	if do == "open" && old != nil {
-		f := s.openForm(p, old)
-		f.SQL = strings.ReplaceAll(r.PostForm.Get("sql"), "\r\n", "\n")
-		f.syncParams()
-		s.renderBuilder(w, r, http.StatusOK, set, f, nil)
-		return
-	}
-	id := ""
-	if old != nil {
-		id = old.ID
-	}
-	f := s.newForm(p, id)
-	f.read(r.PostForm)
-	fail := func(status int, err error) {
-		f.Error = strings.ReplaceAll(err.Error(), p.File+": ", "")
-		s.renderBuilder(w, r, status, set, f, nil)
-	}
-	if do != "save" && do != "preview" {
-		fail(http.StatusBadRequest, fmt.Errorf("unknown action"))
-		return
-	}
-	if f.New && f.ID == "" {
-		if f.ID = slug(f.Title); f.ID == "" {
-			if do == "save" {
-				fail(http.StatusUnprocessableEntity, fmt.Errorf("the query needs a title"))
-				return
-			}
+	id := r.PathValue("q")
+	if id != "" {
+		if p, _, ok = s.lookup(w, r); !ok {
+			return
 		}
+	}
+	var req saveQueryRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	f := &req.Form
+	f.clean()
+	isNew := id == ""
+	if !isNew {
+		f.ID = id
+	} else if f.ID == "" {
+		f.ID = slug(f.Title)
+	}
+	if f.ID == "" {
+		writeError(w, http.StatusUnprocessableEntity, "the query needs a title")
+		return
 	}
 	q, err := f.query()
 	if err != nil {
-		fail(http.StatusUnprocessableEntity, err)
+		s.refuse(w, p, http.StatusUnprocessableEntity, err)
 		return
 	}
-
-	if do == "preview" {
-		// the same checks as saving, on a copy; nothing is written
-		if q.ID == "" || (f.New && p.Query(q.ID) != nil) {
-			q.ID = "preview-of-new-query"
+	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
+		if isNew && p.Query(q.ID) != nil {
+			return nil, fmt.Errorf("there is a query %s already; choose another id", q.ID)
 		}
-		src, err := os.ReadFile(p.File)
-		if err != nil {
-			fail(http.StatusInternalServerError, err)
-			return
-		}
-		_, after, err := project.SetQuery(p.File, src, q, false)
-		if f.Dashboard && err == nil {
-			_, after, err = project.SetQuery(p.File, src, q, true)
-		}
-		if err != nil {
-			fail(http.StatusUnprocessableEntity, err)
-			return
-		}
-		s.preview(w, r, set, f, after, after.Query(q.ID))
-		return
-	}
-
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		fail(http.StatusInternalServerError, err)
-		return
-	}
-	if rev := revision(src); rev != f.Rev {
-		f.Rev = rev
-		fail(http.StatusConflict, fmt.Errorf("%s changed since this form was opened. Nothing was saved. Save again to put this version of the query into the changed file", filepath.Base(p.File)))
-		return
-	}
-	if f.New && p.Query(q.ID) != nil {
-		fail(http.StatusUnprocessableEntity, fmt.Errorf("there is a query %s already; choose another id", q.ID))
-		return
-	}
-	out, _, err := project.SetQuery(p.File, src, q, f.Dashboard)
-	if err != nil {
-		fail(http.StatusUnprocessableEntity, err)
-		return
-	}
-	if err := project.WriteFile(p.File, out, false); err != nil {
-		fail(http.StatusInternalServerError, err)
+		out, _, err := project.SetQuery(p.File, src, q, f.Dashboard)
+		return out, err
+	})
+	if !ok {
 		return
 	}
 	s.log.Info("query saved", "project", p.Name, "query", q.ID, "file", p.File)
-	s.files.Reload()
-	next := queryURL(p.Name, q.ID)
-	if f.Then != "" {
-		next = f.Then + "?add=" + url.QueryEscape(q.ID)
-	}
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	writeJSON(w, http.StatusOK, saved{ID: q.ID})
 }
 
-func (s *Server) preview(w http.ResponseWriter, r *http.Request, set *project.Set, f *buildForm, p *project.Project, q *project.Query) {
+// preview runs the form's query with the test values, after the same
+// checks as saving, on a copy of the file; nothing is written.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		New  bool      `json:"new"`
+		Form queryForm `json:"form"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	f := &req.Form
+	f.clean()
+	if req.New && f.ID == "" {
+		f.ID = slug(f.Title)
+	}
+	fail := func(err error) {
+		s.refuse(w, p, http.StatusUnprocessableEntity, err)
+	}
+	q, err := f.query()
+	if err != nil {
+		fail(err)
+		return
+	}
+	if q.ID == "" || (req.New && p.Query(q.ID) != nil) {
+		q.ID = "preview-of-new-query"
+	}
+	src, err := os.ReadFile(p.File)
+	if err != nil {
+		s.refuse(w, p, http.StatusInternalServerError, err)
+		return
+	}
+	_, after, err := project.SetQuery(p.File, src, q, false)
+	if f.Dashboard && err == nil {
+		_, after, err = project.SetQuery(p.File, src, q, true)
+	}
+	if err != nil {
+		fail(err)
+		return
+	}
+	q = after.Query(q.ID)
+
 	values := map[string]string{}
 	for _, b := range f.Params {
 		if b.Test != "" {
 			values[b.Name] = b.Test
 		}
 	}
-	s.log.Warn("draft run", "project", p.Name, "query", q.ID, "datasource", pickDatasource(p, q, ""), "user", requestUser(r), "sql", q.SQL)
-	pn := &panel{Query: q, Anchor: "result", Single: true, Draft: true, Preview: true}
-	errs := s.runPanels(r.Context(), []job{{p: p, q: q, own: values, link: queryLinks(p), pn: pn, opts: runOpts{NoCache: true}}}, "")
-	if len(errs) > 0 {
-		pn.Error = "test values: " + strings.TrimPrefix(errs.Error(), "invalid parameters: ")
-	}
-	if pn.Result != nil {
-		var cols []string
-		for _, c := range pn.Result.Columns {
-			cols = append(cols, c.Name)
-		}
-		f.Columns = joinCSV(cols)
-		if res := pn.Result; res.Chart.Type != project.ChartTable {
-			pn.Advice = project.Advice(res.Chart, cols, res.Rows)
-		}
-		if pn.Result.Truncated {
-			pn.Advice = append(pn.Advice, "cut off: the chart shows only the rows fetched; aggregate in SQL or raise the row limit")
-		}
-	}
-	s.renderBuilder(w, r, http.StatusOK, set, f, pn)
-}
-
-// --- projects and connections
-
-type projectForm struct {
-	Error, Name, Title, Datasource, EnvKey string
-	Conn                                   connForm
-	Known                                  []string // variables other projects use
-}
-
-// connForm is an Oracle connection. The password is never sent back.
-type connForm struct {
-	Host, Port, Service, User string
-}
-
-func readConn(v url.Values) connForm {
-	get := func(k string) string { return strings.TrimSpace(v.Get(k)) }
-	return connForm{Host: get("host"), Port: get("port"), Service: get("service"), User: get("user")}
-}
-
-func (c connForm) empty() bool { return c.Host == "" && c.Service == "" && c.User == "" }
-
-func (c connForm) dsn(password string) (string, error) {
-	for _, f := range [][2]string{{c.Host, "host"}, {c.Service, "service"}, {c.User, "user"}, {password, "password"}} {
-		if f[0] == "" {
-			return "", fmt.Errorf("the connection needs a %s", f[1])
-		}
-	}
-	port := c.Port
-	if port == "" {
-		port = "1521"
-	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-		return "", fmt.Errorf("port %q is not a port number", port)
-	}
-	if strings.ContainsAny(c.Host, "/@?# ") {
-		return "", fmt.Errorf("host %q is not a host name", c.Host)
-	}
-	u := url.URL{Scheme: "oracle", User: url.UserPassword(c.User, password), Host: net.JoinHostPort(c.Host, port), Path: "/" + c.Service}
-	return strings.ReplaceAll(u.String(), "'", "%27"), nil
-}
-
-// parseConn reads a connection string for the form, without its password.
-func parseConn(dsn string) connForm {
-	u, err := url.Parse(dsn)
-	if err != nil {
-		return connForm{}
-	}
-	return connForm{Host: u.Hostname(), Port: u.Port(), Service: strings.TrimPrefix(u.Path, "/"), User: u.User.Username()}
-}
-
-func envKeys(set *project.Set) []string {
-	var out []string
-	for _, p := range set.Projects {
-		for _, ds := range p.Datasources {
-			if !slices.Contains(out, ds.DSNEnv) {
-				out = append(out, ds.DSNEnv)
+	s.log.Warn("draft run", "project", p.Name, "query", q.ID, "datasource", pickDatasource(after, q, ""), "user", requestUser(r), "sql", q.SQL)
+	s.start(w, r, func(ctx context.Context) (*runResponse, *runError) {
+		res, rerr := s.execute(ctx, after, q, values, runOpts{NoCache: true})
+		if rerr != nil {
+			if len(rerr.Fields) > 0 {
+				rerr.Msg = "test values: " + strings.TrimPrefix(rerr.Msg, "invalid parameters: ")
 			}
+			return nil, rerr
 		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func (s *Server) newProjectPage(w http.ResponseWriter, r *http.Request) {
-	s.renderNewProject(w, http.StatusOK, &projectForm{Datasource: "prod", Conn: connForm{Port: "1521"}})
-}
-
-func (s *Server) renderNewProject(w http.ResponseWriter, status int, f *projectForm) {
-	set := s.projects()
-	f.Known = envKeys(set)
-	s.render(w, status, &pageData{Title: "New project", Projects: set.Projects, Root: set.Root, NewProject: f})
-}
-
-func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
-	v := r.PostForm
-	get := func(k string) string { return strings.TrimSpace(v.Get(k)) }
-	f := &projectForm{Title: get("title"), Name: get("name"), Datasource: get("datasource"), EnvKey: get("env"), Conn: readConn(v)}
-	fail := func(err error) {
-		f.Error = err.Error()
-		s.renderNewProject(w, http.StatusUnprocessableEntity, f)
-	}
-	if f.Name == "" {
-		f.Name = slug(f.Title)
-	}
-	if f.Name == "" {
-		fail(fmt.Errorf("the project needs a title"))
-		return
-	}
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	if s.projects().Project(f.Name) != nil {
-		fail(fmt.Errorf("there is a project %s already", f.Name))
-		return
-	}
-	key := f.EnvKey
-	if key == "" { // a connection of its own
-		key = envName(f.Name + "_" + f.Datasource + "_DSN")
-	}
-	path := filepath.Join(s.files.Dir, f.Name+".yaml")
-	title := f.Title
-	if title == "" {
-		title = f.Name
-	}
-	src, err := project.NewProjectFile(path, f.Name, title, f.Datasource, key)
-	if err != nil {
-		fail(fmt.Errorf("%s", strings.ReplaceAll(err.Error(), path+": ", "")))
-		return
-	}
-	dsn := ""
-	if f.EnvKey == "" && !(f.Conn.empty() && v.Get("password") == "") {
-		if dsn, err = f.Conn.dsn(v.Get("password")); err != nil {
-			fail(err)
-			return
-		}
-	}
-	if err := project.WriteFile(path, src, true); err != nil {
-		fail(err)
-		return
-	}
-	s.files.Reload()
-	s.log.Info("project created", "project", f.Name, "file", path)
-	if dsn != "" {
-		if err := s.files.SetEnv(key, dsn); err != nil {
-			s.renderConnections(w, http.StatusInternalServerError, "The project was created, but its connection was not saved: "+err.Error(), "")
-			return
-		}
-	}
-	http.Redirect(w, r, queryURL(f.Name, "connection-test"), http.StatusSeeOther)
-}
-
-type connection struct {
-	Key      string
-	Projects []string
-	Set      bool
-	Fixed    bool // from the real environment
-	Conn     connForm
-}
-
-func (s *Server) connectionsPage(w http.ResponseWriter, r *http.Request) {
-	s.renderConnections(w, http.StatusOK, "", r.URL.Query().Get("saved"))
-}
-
-func (s *Server) renderConnections(w http.ResponseWriter, status int, msg, saved string) {
-	set := s.projects()
-	d := &pageData{Title: "Connections", Projects: set.Projects, Root: set.Root, Connections: &connections{Error: msg, Saved: saved}}
-	for _, k := range envKeys(set) {
-		dsn := s.getenv(k)
-		c := connection{Key: k, Set: dsn != "", Fixed: s.files.FromEnv(k), Conn: parseConn(dsn)}
-		for _, p := range set.Projects {
-			for _, name := range p.DatasourceNames() {
-				if p.Datasources[name].DSNEnv == k {
-					c.Projects = append(c.Projects, p.Name+" "+name)
-				}
+		res.URL = "" // not saved: there is no such page
+		if res.Chart.Type != project.ChartTable {
+			var cols []string
+			for _, c := range res.Columns {
+				cols = append(cols, c.Name)
 			}
+			res.Advice = project.Advice(res.Chart, cols, res.Rows)
 		}
-		d.Connections.List = append(d.Connections.List, c)
-	}
-	s.render(w, status, d)
-}
-
-type connections struct {
-	Error, Saved string
-	List         []connection
-}
-
-func (s *Server) saveConnection(w http.ResponseWriter, r *http.Request) {
-	key := r.PostForm.Get("key")
-	if !slices.Contains(envKeys(s.projects()), key) {
-		s.renderConnections(w, http.StatusUnprocessableEntity, "no project uses "+key, "")
-		return
-	}
-	password, options := r.PostForm.Get("password"), ""
-	if u, err := url.Parse(s.getenv(key)); err == nil {
-		if password == "" {
-			password, _ = u.User.Password() // left empty: unchanged
+		if res.Truncated {
+			res.Advice = append(res.Advice, "cut off: the chart shows only the rows fetched; aggregate in SQL or raise the row limit")
 		}
-		if u.RawQuery != "" { // SSL and the like, not in the form
-			options = "?" + u.RawQuery
-		}
-	}
-	dsn, err := readConn(r.PostForm).dsn(password)
-	dsn += options
-	if err == nil {
-		err = s.files.SetEnv(key, dsn)
-	}
-	if err != nil {
-		s.renderConnections(w, http.StatusUnprocessableEntity, key+": "+err.Error(), "")
-		return
-	}
-	s.log.Info("connection saved", "variable", key)
-	http.Redirect(w, r, "/connections?saved="+url.QueryEscape(key), http.StatusSeeOther)
+		return res, nil
+	})
 }
 
 // --- helpers
@@ -672,11 +508,3 @@ func joinCSV(l []string) string {
 	w.Flush()
 	return strings.TrimSuffix(b.String(), "\n")
 }
-
-// paramRowData is one row of the param table with the types to choose from.
-type paramRowData struct {
-	P     buildParam
-	Types []string
-}
-
-func paramRow(p buildParam, types []string) paramRowData { return paramRowData{p, types} }

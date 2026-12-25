@@ -7,7 +7,7 @@ only, and only answers its own window.
 ## Install
 
 ```sh
-make app                          # builds runbook.app (needs the Xcode command line tools)
+make app                          # builds runbook.app (needs Go, Node.js and the Xcode command line tools)
 cp -R runbook.app /Applications/
 ```
 
@@ -62,7 +62,9 @@ builder:
   options or a pattern.
 - **Show as:** the [chart](charts.md) and its columns. Only the fields the
   chart uses are shown; the column names of the last preview are offered.
-- **Link and limits:** a column whose values open another query, the row
+  **Lines and bands** mark limits and outages.
+- **Link and limits:** a column whose values open another query, the
+  parameters that dragging over a time chart sets, the row
   limit and how long results are kept.
 - **Preview** (Cmd+Enter) runs the query with the test values and shows
   the result as it will look. Under it, **Chart check** notes what could
@@ -115,8 +117,7 @@ stays.
 ### Unsaved changes
 
 The forms above ask before their changes are lost: on links, Back and
-Forward, reload, closing a tab and quitting. A form you got back after a
-preview or a refused save counts as unsaved.
+Forward, reload, closing a tab and quitting.
 
 ## Window
 

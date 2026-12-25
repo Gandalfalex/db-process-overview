@@ -20,7 +20,7 @@ everything built in.
 **Desktop app (macOS):**
 
 ```sh
-make app
+make app                                  # needs Go, Node.js and the Xcode command line tools
 cp -R runbook.app /Applications/
 ```
 
@@ -33,8 +33,9 @@ has project files.
 
 ```sh
 cp .env.example .env && chmod 600 .env    # connection strings
-go run . check                            # validate projects/
-go run . serve                            # http://localhost:8080
+make build                                # needs Go and Node.js
+./runbook check                           # validate projects/
+./runbook serve                           # http://localhost:8080
 ```
 
 A project file looks like this:

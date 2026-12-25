@@ -1,9 +1,22 @@
 # Development
 
-Go 1.27, no other tools for the server. The desktop app needs the Xcode
-command line tools (cgo, Objective-C). Two dependencies: go-ora (Oracle
-without Instant Client) and yaml.v3, plus goldmark for these docs in the
-app. ECharts is vendored under `internal/server/ui/static/vendor`.
+Go 1.27 and Node.js 22 or later. The desktop app also needs the Xcode
+command line tools (cgo, Objective-C).
+
+- **Backend:** Go, a JSON API under `/api/`. Dependencies: go-ora (Oracle
+  without Instant Client), yaml.v3, and goldmark for these docs in the app.
+- **Frontend:** a Vue 3 single-page app in `web/` (TypeScript, Vite,
+  vue-router, ECharts). `make ui` builds it into `web/dist`, which the Go
+  binary embeds. Node.js is needed to build, not to run.
+
+`make build`, `make app`, `make serve` and `make run-app` build the
+frontend when its sources changed. A plain `go build` works too, but
+embeds whatever is in `web/dist`; if that is empty, the pages say so.
+
+To work on the frontend with hot reload, run `make serve` and, in a second
+terminal, `make ui-dev`; then open http://localhost:5173. Vite passes
+`/api/` on to the server on port 8080. The builders are only on in the
+desktop app.
 
 ## Layout
 
@@ -13,7 +26,11 @@ app. ECharts is vendored under `internal/server/ui/static/vendor`.
 | `internal/project` | loading and checking project files, charts, the YAML edits of the builders, chart advice |
 | `internal/exec` | running SQL on Oracle, the cache |
 | `internal/sqlsafe` | the SQL classifier (read or not), bind names |
-| `internal/server` | pages, API, builders; templates and static files under `ui/` |
+| `internal/server` | the JSON API: runs, builders, settings, docs; serves the frontend |
+| `web/src/views` | one component per page |
+| `web/src/components` | what pages share: panels, results, tables, charts, forms, sidebar |
+| `web/src/lib` | logic without components, with its unit tests: chart drawing, palette, addresses, parameters, runs |
+| `web/src/api.ts`, `types.ts` | the API as the frontend sees it; keep in step with `internal/server` |
 | `internal/desktop` | the macOS window (Objective-C in `window_darwin.m`) |
 | `internal/dotenv` | `.env` reading and writing |
 | `docs/` | these pages, also served in the app |
@@ -25,7 +42,9 @@ app. ECharts is vendored under `internal/server/ui/static/vendor`.
 
 ```sh
 make build              # ./runbook
-make test               # unit tests
+make test               # unit tests, backend and frontend, and the type check
+make ui                 # the frontend only, into web/dist
+make ui-dev             # the frontend with hot reload, next to make serve
 make app                # runbook.app, signed ad hoc
 make run-app            # the app on this folder and the dev database
 make serve              # the browser version against the dev database
@@ -66,7 +85,8 @@ end to end: it must draw its chart without warnings or chart advice.
 A unit test keeps the gallery complete: every chart type and variant needs
 an example there. When adding a chart type: `internal/project/chart.go`
 (keys, defaults), `internal/project/advice.go` (checks),
-`ui/static/charts.js` (drawing), a gallery query, and
+`web/src/lib/charts.ts` (drawing; a new ECharts part also goes into
+`web/src/lib/echarts.ts`), a gallery query, and
 [Charts](charts.md).
 
 ## Relation to dbreader

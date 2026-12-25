@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -35,7 +36,7 @@ func (f *fakeExec) Run(ctx context.Context, req exec.Request) (*exec.Result, err
 		select {
 		case <-f.release:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, errors.New("ORA-01013: User requested cancel of current operation.") // as the driver says it
 		}
 	}
 	f.mu.Lock()

@@ -1,258 +1,145 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 
 	"runbook/internal/project"
 )
 
 // The layout editor arranges a project's queries on a page (rows of panels
-// with widths) or on the main page (the dashboard list).
-
-type layoutForm struct {
-	Project  *project.Project
-	Overview bool   // the main page's list, not a page
-	New      bool   // a page not saved yet
-	Action   string // where the form posts, and where "+ New query" returns
-	Error    string
-	Rev      string
-
-	ID, Title, Description string
-	Rows                   string // one line per row: "id:width id …"
-	Queries                []layoutQuery
-}
-
-type layoutQuery struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Chart string `json:"chart"`
-	Needs bool   `json:"needs"` // has a required param without default
-}
-
-func overviewURL(p string) string { return "/overview/" + url.PathEscape(p) }
-
-func layoutURL(p, page string) string {
-	u := "/layout/" + url.PathEscape(p)
-	if page != "" {
-		u += "/" + url.PathEscape(page)
-	}
-	return u
-}
+// with widths) or on the main page (the dashboard list). What there is to
+// arrange is in /api/app; here is the file it is saved to.
 
 func (s *Server) layoutRoutes() {
-	s.mux.HandleFunc("GET /layout/{p}", s.layoutEditor)
-	s.mux.HandleFunc("GET /layout/{p}/{page}", s.layoutEditor)
-	s.mux.HandleFunc("GET /overview/{p}", s.layoutEditor)
-	s.mux.HandleFunc("POST /layout/{p}", s.own(s.layoutSave))
-	s.mux.HandleFunc("POST /layout/{p}/{page}", s.own(s.layoutSave))
-	s.mux.HandleFunc("POST /overview/{p}", s.own(s.layoutSave))
+	s.mux.HandleFunc("GET /api/projects/{p}/file", s.projectFile)
+	s.mux.HandleFunc("POST /api/projects/{p}/pages", s.own(s.savePage))
+	s.mux.HandleFunc("PUT /api/projects/{p}/pages/{page}", s.own(s.savePage))
+	s.mux.HandleFunc("DELETE /api/projects/{p}/pages/{page}", s.own(s.deletePage))
+	s.mux.HandleFunc("PUT /api/projects/{p}/dashboard", s.own(s.saveDashboard))
 }
 
-// layoutTarget is the project, and the page when one is edited.
-func (s *Server) layoutTarget(w http.ResponseWriter, r *http.Request) (*project.Set, *project.Project, *project.Page, bool) {
-	set := s.projects()
-	p := set.Project(r.PathValue("p"))
-	if p == nil {
-		s.notFound(w, "unknown project "+r.PathValue("p"))
-		return nil, nil, nil, false
-	}
-	var pg *project.Page
-	if id := r.PathValue("page"); id != "" {
-		if pg = p.Page(id); pg == nil {
-			s.notFound(w, "project "+p.Name+" has no page "+id)
-			return nil, nil, nil, false
-		}
-	}
-	return set, p, pg, true
+type fileResponse struct {
+	File    string      `json:"file"`
+	Rev     string      `json:"rev"`
+	Project projectJSON `json:"project"` // as in this revision
 }
 
-func (s *Server) newLayoutForm(r *http.Request, p *project.Project, pg *project.Page) *layoutForm {
-	f := &layoutForm{Project: p, Overview: strings.HasPrefix(r.URL.Path, "/overview/"), New: pg == nil}
-	switch {
-	case f.Overview:
-		f.Action, f.New = overviewURL(p.Name), false
-	case pg != nil:
-		f.Action, f.ID = layoutURL(p.Name, pg.ID), pg.ID
-	default:
-		f.Action = layoutURL(p.Name, "")
-	}
-	for _, q := range p.Queries {
-		needs := false
-		for _, par := range q.Params {
-			needs = needs || (par.Required && par.Default == nil)
-		}
-		f.Queries = append(f.Queries, layoutQuery{ID: q.ID, Title: q.Title, Chart: q.Chart, Needs: needs})
-	}
-	return f
-}
-
-func (s *Server) layoutEditor(w http.ResponseWriter, r *http.Request) {
-	set, p, pg, ok := s.layoutTarget(w, r)
+// projectFile is a project with the revision of its file, for an editor.
+func (s *Server) projectFile(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
 	if !ok {
 		return
 	}
-	f := s.newLayoutForm(r, p, pg)
 	src, err := os.ReadFile(p.File)
 	if err != nil {
-		f.Error = err.Error()
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
 	}
-	f.Rev = revision(src)
-	switch {
-	case f.Overview:
-		f.Rows = strings.Join(p.Dashboard, " ")
-	case pg != nil:
-		f.Title, f.Description, f.Rows = pg.Title, pg.Description, rowsText(pg.Rows)
-	}
-	s.renderLayout(w, r, http.StatusOK, set, f)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, fileResponse{File: p.File, Rev: revision(src), Project: describeProject(p)})
 }
 
-func rowsText(rows []project.Row) string {
-	var lines []string
-	for _, row := range rows {
-		var refs []string
-		for _, ref := range row {
-			refs = append(refs, ref.Query+":"+strconv.Itoa(max(ref.Width, 1)))
-		}
-		lines = append(lines, strings.Join(refs, " "))
+// lookupPage is the page of the path; nil when it names none.
+func (s *Server) lookupPage(w http.ResponseWriter, r *http.Request) (*project.Project, *project.Page, bool) {
+	p, ok := s.lookupProject(w, r)
+	id := r.PathValue("page")
+	if !ok || id == "" {
+		return p, nil, ok
 	}
-	return strings.Join(lines, "\n")
+	pg := p.Page(id)
+	if pg == nil {
+		writeError(w, http.StatusNotFound, "project %s has no page %q", p.Name, id)
+	}
+	return p, pg, pg != nil
 }
 
-func parseRows(text string) ([]project.Row, error) {
-	var rows []project.Row
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		var row project.Row
-		for _, f := range strings.Fields(line) {
-			id, w, _ := strings.Cut(f, ":")
-			width := 1
-			if w != "" {
-				n, err := strconv.Atoi(w)
-				if err != nil {
-					return nil, fmt.Errorf("width of %s: %q is not a number", id, w)
-				}
-				width = n
-			}
-			row = append(row, project.PanelRef{Query: id, Width: width})
-		}
+type savePageRequest struct {
+	Rev         string               `json:"rev"`
+	ID          string               `json:"id"` // of a new page; "" for one made from the title
+	Title       string               `json:"title"`
+	Description string               `json:"description"`
+	Rows        [][]project.PanelRef `json:"rows"`
+}
+
+// savePage adds a page (POST) or replaces one (PUT).
+func (s *Server) savePage(w http.ResponseWriter, r *http.Request) {
+	p, old, ok := s.lookupPage(w, r)
+	if !ok {
+		return
+	}
+	var req savePageRequest
+	if !readJSON(w, r, &req) {
+		return
+	}
+	pg := &project.Page{ID: strings.TrimSpace(req.ID), Title: strings.TrimSpace(req.Title), Description: strings.TrimSpace(req.Description)}
+	if old != nil {
+		pg.ID = old.ID
+	} else if pg.ID == "" {
+		pg.ID = slug(pg.Title)
+	}
+	if pg.ID == "" {
+		writeError(w, http.StatusUnprocessableEntity, "the page needs a title")
+		return
+	}
+	if pg.Title == "" {
+		pg.Title = pg.ID
+	}
+	for _, row := range req.Rows {
 		if len(row) > 0 {
-			rows = append(rows, row)
+			pg.Rows = append(pg.Rows, row)
 		}
 	}
-	return rows, nil
-}
-
-func (s *Server) renderLayout(w http.ResponseWriter, r *http.Request, status int, set *project.Set, f *layoutForm) {
-	title := "Arrange the overview"
-	switch {
-	case f.New:
-		title = "New page"
-	case !f.Overview:
-		title = "Edit page " + f.ID
+	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
+		if old == nil && p.Page(pg.ID) != nil {
+			return nil, fmt.Errorf("there is a page %s already; choose another id", pg.ID)
+		}
+		out, _, err := project.SetPage(p.File, src, pg)
+		return out, err
+	})
+	if ok {
+		s.log.Info("page saved", "project", p.Name, "page", pg.ID)
+		writeJSON(w, http.StatusOK, saved{ID: pg.ID})
 	}
-	s.render(w, status, &pageData{Title: title + " · " + f.Project.Name, Projects: set.Projects, Root: set.Root, Project: f.Project, Layout: f})
 }
 
-func (s *Server) layoutSave(w http.ResponseWriter, r *http.Request) {
-	set, p, pg, ok := s.layoutTarget(w, r)
+// deletePage removes a page; its queries stay. The revision is in the
+// query string: a DELETE has no body.
+func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
+	p, pg, ok := s.lookupPage(w, r)
 	if !ok {
 		return
 	}
-	f := s.newLayoutForm(r, p, pg)
-	v := r.PostForm
-	f.Title, f.Description = strings.TrimSpace(v.Get("title")), strings.TrimSpace(v.Get("description"))
-	f.Rows, f.Rev = v.Get("rows"), v.Get("rev")
-	if f.New {
-		f.ID = strings.TrimSpace(v.Get("id"))
+	ok = s.changeFile(w, p, r.URL.Query().Get("rev"), func(src []byte) ([]byte, error) {
+		out, _, err := project.DeletePage(p.File, src, pg.ID)
+		return out, err
+	})
+	if ok {
+		s.log.Info("page deleted", "project", p.Name, "page", pg.ID)
+		w.WriteHeader(http.StatusNoContent)
 	}
-	fail := func(status int, err error) {
-		f.Error = strings.ReplaceAll(err.Error(), p.File+": ", "")
-		s.renderLayout(w, r, status, set, f)
-	}
-	rows, err := parseRows(f.Rows)
-	if err != nil {
-		fail(http.StatusUnprocessableEntity, err)
-		return
-	}
-
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	src, err := os.ReadFile(p.File)
-	if err != nil {
-		fail(http.StatusInternalServerError, err)
-		return
-	}
-	if rev := revision(src); rev != f.Rev {
-		f.Rev = rev
-		fail(http.StatusConflict, fmt.Errorf("%s changed since this form was opened. Nothing was saved. Save again to write this version", filepath.Base(p.File)))
-		return
-	}
-	var out []byte
-	next := "/"
-	switch {
-	case f.Overview:
-		var ids []string
-		for _, row := range rows {
-			for _, ref := range row {
-				ids = append(ids, ref.Query)
-			}
-		}
-		out, _, err = project.SetDashboard(p.File, src, ids)
-	case v.Get("do") == "delete" && pg != nil:
-		out, _, err = project.DeletePage(p.File, src, pg.ID)
-		next = boardURL(p.Name)
-	default:
-		if f.ID == "" {
-			f.ID = slug(f.Title)
-		}
-		if f.ID == "" {
-			fail(http.StatusUnprocessableEntity, fmt.Errorf("the page needs a title"))
-			return
-		}
-		if f.New && p.Page(f.ID) != nil {
-			fail(http.StatusUnprocessableEntity, fmt.Errorf("there is a page %s already; choose another id", f.ID))
-			return
-		}
-		title := f.Title
-		if title == "" {
-			title = f.ID
-		}
-		out, _, err = project.SetPage(p.File, src, &project.Page{ID: f.ID, Title: title, Description: f.Description, Rows: rows})
-		next = pageURL(p.Name, f.ID)
-	}
-	if err != nil {
-		fail(http.StatusUnprocessableEntity, err)
-		return
-	}
-	if err := project.WriteFile(p.File, out, false); err != nil {
-		fail(http.StatusInternalServerError, err)
-		return
-	}
-	s.log.Info("layout saved", "project", p.Name, "page", f.ID, "overview", f.Overview)
-	s.files.Reload()
-	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-// returnTo is where the query builder goes after saving, when it was
-// opened from the layout editor: only there.
-func returnTo(then string) string {
-	if (strings.HasPrefix(then, "/layout/") || strings.HasPrefix(then, "/overview/")) && !strings.ContainsAny(then, "?#\\") {
-		return then
+func (s *Server) saveDashboard(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookupProject(w, r)
+	if !ok {
+		return
 	}
-	return ""
-}
-
-// jsonAttr is v as JSON, for a data attribute.
-func jsonAttr(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "null"
+	var req struct {
+		Rev     string   `json:"rev"`
+		Queries []string `json:"queries"`
 	}
-	return string(b)
+	if !readJSON(w, r, &req) {
+		return
+	}
+	ok = s.changeFile(w, p, req.Rev, func(src []byte) ([]byte, error) {
+		out, _, err := project.SetDashboard(p.File, src, req.Queries)
+		return out, err
+	})
+	if ok {
+		s.log.Info("dashboard saved", "project", p.Name)
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

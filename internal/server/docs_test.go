@@ -1,68 +1,74 @@
 package server
 
 import (
-	"net/http/httptest"
+	"encoding/json"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 )
 
+func docOf(t *testing.T, h http.Handler, path string) (d docView) {
+	t.Helper()
+	code, body := get(h, path)
+	if err := json.Unmarshal([]byte(body), &d); code != 200 || err != nil {
+		t.Fatalf("%s: %d %v", path, code, err)
+	}
+	return d
+}
+
 func TestDocs(t *testing.T) {
-	h := setup(t, &fakeExec{res: refRows()}, WithDocs(os.DirFS("../../docs")))
-	_, body := get(h, "/docs")
-	mustContain(t, body, "<h1", "runbook docs", `href="/docs/charts"`, `aria-current="page">Overview`)
-	_, body = get(h, "/docs/charts")
-	mustContain(t, body, `id="checking-a-chart"`, "<table>", `aria-current="page">Charts`)
-	_, body2 := get(h, "/docs/app")
-	mustContain(t, body2, `href="/docs/projects#connections-env"`)
-	if strings.Contains(body, `href="../`) || strings.Contains(body, `.md"`) {
+	h := setup(t, &fakeExec{}, WithDocs(os.DirFS("../../docs")))
+	index := docOf(t, h, "/api/docs")
+	mustContain(t, index.HTML, "<h1", "runbook docs", `href="/docs/charts"`)
+	if p := index.Pages; p[0].Href != "/docs" || p[1].Href != "/docs/app" {
+		t.Errorf("%+v", p)
+	}
+	charts := docOf(t, h, "/api/docs/charts")
+	mustContain(t, charts.HTML, `id="checking-a-chart"`, "<table>")
+	if charts.Title != "Charts" || strings.Contains(charts.HTML, `href="../`) || strings.Contains(charts.HTML, `.md"`) {
 		t.Error("links out of the docs or to .md files left")
 	}
-	for _, bad := range []string{"/docs/README", "/docs/nope", "/docs/..%2fgo.mod"} {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest("GET", bad, nil))
-		if rec.Code != 404 {
-			t.Errorf("%s: %d", bad, rec.Code)
+	mustContain(t, docOf(t, h, "/api/docs/app").HTML, `href="/docs/projects#connections-env"`)
+	for _, bad := range []string{"/api/docs/README", "/api/docs/nope", "/api/docs/..%2fgo.mod"} {
+		if code, _ := get(h, bad); code != 404 {
+			t.Errorf("%s: %d", bad, code)
 		}
 	}
-	// without docs there is no page and no link
-	_, body = get(setup(t, &fakeExec{res: refRows()}), "/")
-	if strings.Contains(body, `href="/docs"`) {
-		t.Error("docs link without docs")
+	if code, _ := get(setup(t, &fakeExec{}), "/api/docs"); code != 404 {
+		t.Errorf("without docs: %d", code)
 	}
 }
 
 // Every page of docs/ is linked from the index, and every link between
 // the pages points to one that exists.
 func TestDocsLinks(t *testing.T) {
-	h := setup(t, &fakeExec{res: refRows()}, WithDocs(os.DirFS("../../docs")))
+	h := setup(t, &fakeExec{}, WithDocs(os.DirFS("../../docs")))
 	files, _ := os.ReadDir("../../docs")
 	index, _ := os.ReadFile("../../docs/README.md")
 	for _, f := range files {
 		if f.Name() != "README.md" && !strings.Contains(string(index), "("+f.Name()+")") {
 			t.Errorf("%s is not in docs/README.md", f.Name())
 		}
-		name := strings.TrimSuffix(f.Name(), ".md")
-		if name == "README" {
-			name = ""
+		path := "/api/docs"
+		if name := strings.TrimSuffix(f.Name(), ".md"); name != "README" {
+			path += "/" + name
 		}
-		_, body := get(h, "/docs/"+name)
-		for _, m := range mdLink.FindAllStringSubmatch(body, -1) {
+		html := docOf(t, h, path).HTML
+		for _, m := range mdLink.FindAllStringSubmatch(html, -1) {
 			t.Errorf("%s: unrewritten link %s", f.Name(), m[0])
 		}
-		for _, href := range regexpAll(`href="(/docs[^"#]*)(#[^"]*)?"`, body) {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest("GET", href[1], nil))
-			if rec.Code != 200 {
-				t.Errorf("%s links to %s: %d", f.Name(), href[1], rec.Code)
+		for _, href := range regexp.MustCompile(`href="(/docs[^"#]*)(#[^"]*)?"`).FindAllStringSubmatch(html, -1) {
+			code, body := get(h, "/api"+href[1])
+			var d docView
+			if json.Unmarshal([]byte(body), &d); code != 200 {
+				t.Errorf("%s links to %s: %d", f.Name(), href[1], code)
 				continue
 			}
-			if href[2] != "" && !strings.Contains(rec.Body.String(), `id="`+href[2][1:]+`"`) {
+			if href[2] != "" && !strings.Contains(d.HTML, `id="`+href[2][1:]+`"`) {
 				t.Errorf("%s links to %s%s: no such heading", f.Name(), href[1], href[2])
 			}
 		}
 	}
 }
-
-func regexpAll(re, s string) [][]string { return regexp.MustCompile(re).FindAllStringSubmatch(s, -1) }

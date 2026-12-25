@@ -1,8 +1,6 @@
 package server
 
-import (
-	"net/http"
-)
+import "net/http"
 
 // Settings is the desktop app's settings page.
 type Settings struct {
@@ -17,50 +15,49 @@ type Settings struct {
 // WithSettings adds the settings page.
 func WithSettings(v Settings) Option { return func(s *Server) { s.settings = &v } }
 
-type settingsPage struct {
-	Settings
-	Error string
-	Typed string // the path in the field
+type settingsResponse struct {
+	Folder  string `json:"folder"`
+	Default string `json:"default"`
+	Fixed   bool   `json:"fixed"`
 }
 
 func (s *Server) settingsRoutes() {
-	s.mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) {
-		s.renderSettings(w, http.StatusOK, s.settings.Folder, "")
+	s.mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, settingsResponse{Folder: s.settings.Folder, Default: s.settings.Default, Fixed: s.settings.Fixed})
 	})
-	s.mux.HandleFunc("POST /settings", s.own(func(w http.ResponseWriter, r *http.Request) {
-		folder := r.PostForm.Get("folder")
-		switch r.PostForm.Get("do") {
-		case "show":
-			s.settings.Show()
-			http.Redirect(w, r, "/settings", http.StatusSeeOther)
-			return
-		case "choose":
-			if folder = s.settings.Choose(); folder == "" {
-				http.Redirect(w, r, "/settings", http.StatusSeeOther)
-				return
-			}
-		case "default":
-			folder = ""
-		default:
-			if folder == "" {
-				s.renderSettings(w, http.StatusUnprocessableEntity, "", "Enter a folder, or use the default.")
-				return
-			}
-		}
-		if s.settings.Fixed {
-			s.renderSettings(w, http.StatusConflict, folder, "The folder was given with -folder for this run.")
-			return
-		}
-		if err := s.settings.Change(folder); err != nil {
-			s.renderSettings(w, http.StatusUnprocessableEntity, folder, err.Error())
-			return
-		}
-		http.Redirect(w, r, "/settings", http.StatusSeeOther) // served by the new folder's server
+	s.mux.HandleFunc("POST /api/settings/show", s.own(func(w http.ResponseWriter, _ *http.Request) {
+		s.settings.Show()
+		w.WriteHeader(http.StatusNoContent)
 	}))
-}
-
-func (s *Server) renderSettings(w http.ResponseWriter, status int, typed, msg string) {
-	set := s.projects()
-	s.render(w, status, &pageData{Title: "Settings", Projects: set.Projects, Root: set.Root,
-		Settings: &settingsPage{Settings: *s.settings, Error: msg, Typed: typed}})
+	// asks with a dialog; "" when it was cancelled
+	s.mux.HandleFunc("POST /api/settings/choose", s.own(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"folder": s.settings.Choose()})
+	}))
+	// After a change the new folder's server answers: the frontend loads
+	// everything again.
+	s.mux.HandleFunc("PUT /api/settings", s.own(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Folder  string `json:"folder"`
+			Default bool   `json:"default"` // use the default folder
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		switch {
+		case s.settings.Fixed:
+			writeError(w, http.StatusConflict, "The folder was given with -folder for this run.")
+			return
+		case req.Default:
+			req.Folder = ""
+		case req.Folder == "":
+			writeError(w, http.StatusUnprocessableEntity, "Enter a folder, or use the default.")
+			return
+		}
+		if err := s.settings.Change(req.Folder); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "%v", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
 }

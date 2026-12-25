@@ -2,3 +2,6 @@
 /runbook.app/
 .playwright-mcp/
 .env
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep

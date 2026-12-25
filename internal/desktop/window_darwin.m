@@ -122,7 +122,10 @@ static RBApp *app;
   }];
 }
 - (void)guard:(void (^)(void))then {
-  [self ask:^(BOOL leave) { if (leave) then(); }];
+  [self ask:^(BOOL leave) {
+    // the page would ask again when it handles Back itself
+    if (leave) [self.web evaluateJavaScript:@"window.runbookClean && window.runbookClean()" completionHandler:^(id r, NSError *e) { then(); }];
+  }];
 }
 - (BOOL)windowShouldClose:(NSWindow *)w {
   if (self.closing) return YES;
