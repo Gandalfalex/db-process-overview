@@ -2,6 +2,7 @@ package project
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -419,11 +420,21 @@ func TestGalleryCoversEveryChart(t *testing.T) {
 		if q.XEnd != "" {
 			have["timeline x_end"] = true
 		}
+		if len(q.Line) > 0 {
+			have["bar+line"] = true
+		}
+		if q.Range != nil {
+			have["range"] = true
+		}
+		for _, m := range q.Marks {
+			have[fmt.Sprintf("mark with %d values", len(m.X)+len(m.Y))] = true
+		}
 		if q.Link != nil && q.Chart != ChartTable {
 			have["link on a chart"] = true
 		}
 	}
-	want := append(slices.Clone(chartTypes), "bar+color", "line+color", "bar several y", "line several y", "timeline x_end", "link on a chart")
+	want := append(slices.Clone(chartTypes), "bar+color", "line+color", "bar several y", "line several y", "timeline x_end", "link on a chart",
+		"bar+line", "range", "mark with 1 values", "mark with 2 values")
 	for _, w := range want {
 		if !have[w] {
 			t.Errorf("gallery has no %s example", w)

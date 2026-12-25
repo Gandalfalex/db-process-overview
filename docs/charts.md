@@ -21,16 +21,24 @@ are in [`projects/examples/gallery.yaml`](../projects/examples/gallery.yaml)
 | raw rows to read or click through | `table` |
 | one record, field by field | `kv` |
 | one number | `stat` |
+| one number against a target or limit | `gauge` |
 | a count or amount per category | `bar` |
 | how something changes over time | `line` |
 | what happened when, per item | `timeline` |
 | how two numbers relate, outliers | `scatter` |
 | a number per pair of categories (day × hour) | `heatmap` |
 | shares of a whole, few categories | `pie` |
+| shares of a whole, many or grouped | `treemap` |
 | how items move between states | `sankey` |
+| what connects to what, with ways back | `graph` |
 | how spread out a number is, per group | `boxplot` |
 | how a number is distributed | `histogram` |
 | one number per day over weeks or months | `calendar` |
+| first, highest, lowest and last value per period | `candlestick` |
+
+Any chart with axes can also have [lines and bands](#marks-lines-and-bands)
+for limits and outages, and time charts can
+[set the time range](#range-picking-a-time-range) of the other panels.
 
 ## Overview
 
@@ -39,7 +47,7 @@ are in [`projects/examples/gallery.yaml`](../projects/examples/gallery.yaml)
 | `table` | – | anything |
 | `kv` | – | one row |
 | `stat` | `y` | one row; `y` a number |
-| `bar` | `x`, `y` (one or more), `color` | one row per `x` (per `x` and `color` with color) |
+| `bar` | `x`, `y` (one or more), `color`, `line` | one row per `x` (per `x` and `color` with color) |
 | `line` | `x`, `y` (one or more), `color` | one row per `x` (and `color`), ordered by `x` |
 | `timeline` | `x`, `y`, `x_end`, `color` | one row per event; `x` (and `x_end`) DATE or TIMESTAMP |
 | `scatter` | `x`, `y`, `color` | one row per point; `x` number or time, `y` number |
@@ -49,6 +57,10 @@ are in [`projects/examples/gallery.yaml`](../projects/examples/gallery.yaml)
 | `boxplot` | `x`, `y` | one row per measurement (raw, not aggregated) |
 | `histogram` | `x`, `color` | one row per item; `x` a number |
 | `calendar` | `x`, `value` | one row per day; `x` a DATE |
+| `treemap` | `x`, `y`, `color` | one row per box (per `x` and `color` with color) |
+| `gauge` | `y`, `value` | one row; `y` a number, `value` the end of the scale |
+| `graph` | `x`, `y`, `value` | one row per connection from `x` to `y` |
+| `candlestick` | `x`, `y` (four) | one row per period, ordered by `x` |
 
 ## table
 
@@ -94,6 +106,18 @@ Categories in the order the SQL returns them, so `ORDER BY` decides. With
 `color`, return long rows (`DAY, OUTCOME, ORDERS`) and group by both; the
 chart turns them into stacked segments. Several `y` columns and `color`
 don't mix.
+
+```yaml
+chart: bar
+x: HOUR
+y: STARTED
+line: AVG_6H                        # one or more columns as lines over the bars
+```
+
+`line` suits an average, a total or a target next to the amounts. It shares
+the bars' scale, so it must be the same kind of number: two scales on one
+chart suggest connections that are not there. With `color`, the rows of one
+`x` repeat the line's value (`SUM(COUNT(*)) OVER (PARTITION BY day)`).
 
 Pitfalls: `x` repeating without `color` (forgot `GROUP BY`); `y` as text
 (`TO_CHAR` or a unit in the value); more than about 60 bars.
@@ -258,6 +282,121 @@ One cell per day, Monday on top, weeks left to right, shaded by `value`.
 Shows at least 12 weeks and at most the last year of the data. `x` must be
 a DATE (`TRUNC(t)`), not text. Several rows on one day are summed.
 
+## treemap
+
+```yaml
+chart: treemap
+x: DURATION
+y: STEPS
+color: NEXT_STATE                   # optional: groups the boxes
+```
+
+A box per `x` value, as large as `y`. With `color`, the boxes of one value
+sit together under its name. It shows more shares than a pie; names of small
+boxes are in the tooltip. Sizes must not be negative.
+
+## gauge
+
+```yaml
+chart: gauge
+y: PERCENT
+value: CAPACITY                     # optional column: end of the scale, else 100
+marks:
+  - { y: [0, 60], label: too low }
+  - { y: 90, label: target }
+```
+
+One number from the first row on a scale from 0. Marks run along the
+outside. Without a target or limit, `stat` says the same in less space.
+
+## graph
+
+```yaml
+chart: graph
+x: FROM_STATE
+y: TO_STATE
+value: ORDERS                       # optional; without a third column each row counts once
+```
+
+Nodes and arrows, thicker for a larger `value`. Unlike a sankey it shows
+cycles, so it suits retries and calls between systems. Keep it under about
+60 nodes.
+
+## candlestick
+
+```yaml
+chart: candlestick
+x: BUCKET
+y: [FIRST_MIN, MAX_MIN, MIN_MIN, LAST_MIN]    # open, high, low, close
+```
+
+Per period, a box from the first to the last value and a thin line from the
+lowest to the highest. Blue rose, orange fell. The order of the four columns
+matters. In SQL: `MIN(v) KEEP (DENSE_RANK FIRST ORDER BY t)` is the first
+value, `... LAST ...` the last.
+
+## Marks: lines and bands
+
+```yaml
+marks:
+  - { y: 60, label: SLA }                                          # a line
+  - { y: [30, 60], label: watch }                                  # a band
+  - { x: '2026-01-31 14:00', label: deploy }
+  - { x: ['2026-01-31 14:00', '2026-01-31 15:30'], label: outage }
+```
+
+One value draws a line, two draw a band. A `y` mark beyond the data makes
+the axis longer; an `x` mark outside the shown time is left out.
+
+| Chart | Marks on |
+| --- | --- |
+| `bar`, `line`, `scatter`, `candlestick` | `x`, `y` |
+| `timeline` | `x` |
+| `boxplot`, `gauge` | `y` |
+
+On bars and candlesticks over time, an `x` mark goes to the bucket its time
+falls in. On other categories, name the category (`x: SENT`). Limits that
+change over time belong in the SQL: select them as another column and draw
+it as a line.
+
+## Range: picking a time range
+
+```yaml
+queries:
+  starts-per-hour:                  # the overview
+    chart: bar
+    x: HOUR
+    range: { from: t_from, to: t_to }
+    ...
+  orders-in-window:                 # follows the picked range
+    params:
+      t_from: { type: datetime }
+      t_to: { type: datetime }
+    sql: |
+      SELECT ... FROM transfer_prot
+      WHERE timeean >= SYSDATE - 5
+        AND (:t_from IS NULL OR timeean >= :t_from)
+        AND (:t_to IS NULL OR timeean < :t_to)
+```
+
+Dragging over the chart sets the two parameters on the page, and every query
+there that has them runs again with the new range. It works like a link: the
+range is in the URL, Back undoes it, **Clear range** removes it. If no query
+on the page has the parameters, the project page opens.
+
+The query with `range` need not have the parameters. Without them it stays
+as it is and shows the picked range as a band; with them it zooms in.
+
+- Works on `bar`, `line`, `scatter`, `timeline` and `candlestick` when `x`
+  holds dates or times.
+- Both parameters are `datetime` or both are `date`. With `datetime`, the
+  end is exclusive (`< :t_to`), to the minute. With `date`, the end is the
+  last day picked (`< :t_to + 1`).
+- Keep a fixed limit such as `SYSDATE - 5` in the SQL, so the query stays
+  small while no range is picked.
+
+The gallery's page "Pick a time window" shows it.
+
 ## Colours
 
 Colours come from a fixed 32-slot palette with separate light and dark
@@ -321,6 +460,11 @@ The checks:
 | `boxplot` | one row per group (aggregated); fewer than about 5 values per group |
 | `histogram` | `x` not a number; fewer than 20 rows; more than 32 `color` values |
 | `calendar` | `x` not a date; `value` not a number; repeated days |
+| `treemap` | negative or non-number sizes; more than 100 boxes; more than 32 `color` values |
+| `gauge` | more than one row; number outside the scale |
+| `graph` | `value` not a number; more than 60 nodes |
+| `candlestick` | columns not in the order open, high, low, close; `x` repeats or out of order |
+| `line` columns, `marks` | line not a number; `x` mark whose category or time is not on the axis |
 
 The gallery queries pass all checks; the integration tests keep it so.
 

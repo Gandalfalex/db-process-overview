@@ -244,6 +244,14 @@ func (p *Project) validate(stem string) []error {
 		}
 	}
 
+	for _, q := range p.Queries {
+		if q.Range != nil {
+			if err := p.validateRange(q.Range); err != nil {
+				bad("query %s: range: %w", q.ID, err)
+			}
+		}
+	}
+
 	for _, pg := range p.Pages {
 		for _, e := range p.validatePage(pg) {
 			bad("page %s: %w", pg.ID, e)
@@ -371,6 +379,23 @@ func (p *Project) validateLink(q *Query) error {
 	}
 	l.Param = par.Name // the target's spelling: links put it in the URL as is
 	return nil
+}
+
+// validateRange checks that some query takes the range. It need not be the
+// one the range is picked on: that can be an overview of the whole time.
+func (p *Project) validateRange(r *Range) error {
+	if r.From == "" || r.To == "" || strings.EqualFold(r.From, r.To) {
+		return errors.New("from and to must name two params")
+	}
+	isDate := func(par *Param) bool { return par.Type == TypeDate || par.Type == TypeDatetime }
+	for _, q := range p.Queries {
+		from, to := q.Param(r.From), q.Param(r.To)
+		if from != nil && to != nil && isDate(from) && from.Type == to.Type {
+			r.From, r.To = from.Name, to.Name // their spelling: they go into the URL as is
+			return nil
+		}
+	}
+	return fmt.Errorf("no query has the params %s and %s, both date or both datetime", r.From, r.To)
 }
 
 func (p *Project) validatePage(pg *Page) []error {

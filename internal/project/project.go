@@ -66,6 +66,9 @@ type Query struct {
 	Y     StringList `yaml:"y"`
 	Color string     `yaml:"color"` // series / colour per value of this column
 	Value string     `yaml:"value"` // heatmap: the number in each cell
+	Line  StringList `yaml:"line"`  // bar: columns drawn as lines over the bars
+	Marks []Mark     `yaml:"marks"`
+	Range *Range     `yaml:"range"`
 	Link  *Link      `yaml:"link"`
 
 	SQL string `yaml:"sql"`
@@ -77,6 +80,21 @@ type Link struct {
 	Column string `yaml:"column" json:"column"`
 	Query  string `yaml:"query" json:"query"`
 	Param  string `yaml:"param" json:"param"`
+}
+
+// Mark is a line at one value of an axis, or a band between two: a limit,
+// an outage.
+type Mark struct {
+	X     StringList `yaml:"x" json:"x,omitempty"`
+	Y     StringList `yaml:"y" json:"y,omitempty"`
+	Label string     `yaml:"label" json:"label,omitempty"`
+}
+
+// Range names the date params that dragging over the chart's time axis
+// sets, for every query on the page that has them.
+type Range struct {
+	From string `yaml:"from" json:"from"`
+	To   string `yaml:"to" json:"to"`
 }
 
 // Param is one typed input of a query. It is always passed as a bind

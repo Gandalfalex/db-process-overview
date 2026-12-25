@@ -39,13 +39,16 @@ Your job is a query whose chart is right, shown to be right on real data.
    write the query as `chart: table` first and run it.
 3. **Write the query** into the project file, following the row shape for
    the chart in `docs/charts.md`:
-   - aggregate in SQL for bar, line, heatmap, pie, sankey, calendar; return
+   - aggregate in SQL for bar, line, heatmap, pie, treemap, gauge, sankey,
+     graph, candlestick, calendar; return
      raw rows for boxplot, histogram, scatter, timeline;
    - DATE/TIMESTAMP values for time axes, never `TO_CHAR`;
    - numbers as numbers (`ROUND`, `COUNT`), no units inside values;
    - `ORDER BY` for bar and line;
    - name the chart keys explicitly (`x`, `y`, `color`, `value`), using the
      upper-case column names Oracle returns;
+   - known limits, targets and outages as `marks`; a `range` when other
+     panels on the page should follow a picked time;
    - every `:bind` gets a parameter; give defaults so the query runs on its
      own, and if it goes on the `dashboard`, every required parameter needs
      a default;

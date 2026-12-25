@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -162,5 +163,9 @@ func describe(c project.Chart) string {
 	add("y", strings.Join(c.Y, ","))
 	add("color", c.Color)
 	add("value", c.Value)
+	add("line", strings.Join(c.Line, ","))
+	if len(c.Marks) > 0 {
+		add("marks", strconv.Itoa(len(c.Marks)))
+	}
 	return strings.Join(parts, " ")
 }

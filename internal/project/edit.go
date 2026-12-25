@@ -416,6 +416,42 @@ func queryLines(q *Query, indent int) ([]string, error) {
 	}
 	text(body, "color", q.Color)
 	text(body, "value", q.Value)
+	if len(q.Line) == 1 {
+		text(body, "line", q.Line[0])
+	} else if len(q.Line) > 1 {
+		put(body, "line", list(q.Line))
+	}
+	if len(q.Marks) > 0 {
+		marks := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, m := range q.Marks {
+			n := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
+			for _, axis := range []struct {
+				key string
+				at  []string
+			}{{"x", m.X}, {"y", m.Y}} {
+				at := list(axis.at)
+				for _, v := range at.Content {
+					if isNumber(v.Value) {
+						v.Tag = "" // written without quotes
+					}
+				}
+				if len(axis.at) == 1 {
+					put(n, axis.key, at.Content[0])
+				} else if len(axis.at) > 1 {
+					put(n, axis.key, at)
+				}
+			}
+			text(n, "label", m.Label)
+			marks.Content = append(marks.Content, n)
+		}
+		put(body, "marks", marks)
+	}
+	if q.Range != nil {
+		n := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
+		text(n, "from", q.Range.From)
+		text(n, "to", q.Range.To)
+		put(body, "range", n)
+	}
 	if q.Link != nil {
 		n := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
 		text(n, "column", q.Link.Column)
@@ -540,7 +576,11 @@ func QueryHasComments(src []byte, id string) bool {
 // DatasourceText is a data source as written in the file: settings left
 // out stay empty, so saving does not write the defaults into it.
 type DatasourceText struct {
-	Name, DSNEnv, Timeout, MaxRows, Cache string
+	Name    string `json:"name"`
+	DSNEnv  string `json:"dsn_env"`
+	Timeout string `json:"timeout"`
+	MaxRows string `json:"max_rows"`
+	Cache   string `json:"cache"`
 }
 
 // Datasources reads the data sources of src as written, sorted by name.

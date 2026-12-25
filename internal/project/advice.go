@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// maxColors is the size of the palette in charts.js; further colour values
+// maxColors is the size of the palette in web/src/lib/palette.ts; further colour values
 // share one grey.
 const maxColors = 32
 
@@ -16,7 +16,7 @@ const maxColors = 32
 // chart misleading or hard to read: values of the wrong kind, rows that
 // should have been grouped, too many categories. ResolveChart already
 // refused what cannot be drawn at all; these are drawn, but likely wrong.
-// The checks follow what charts.js does with the rows.
+// The checks follow what web/src/lib/charts.ts does with the rows.
 func Advice(c Chart, columns []string, rows [][]any) []string {
 	if len(rows) == 0 {
 		return []string{"no rows: nothing to judge; try parameters that return data"}
@@ -64,7 +64,80 @@ func Advice(c Chart, columns []string, rows [][]any) []string {
 		return len(seen)
 	}
 
+	for _, m := range c.Marks {
+		if len(m.X) > 0 && c.X != "" {
+			// a time axis takes any time; categories only what is there
+			x := vals(c.X)
+			for _, v := range m.X {
+				if times := allOf(x, isTime); times && !isTime(v) || !times && !allOf(x, isNumber) && !slices.Contains(x, v) {
+					say("mark at %s %q is not drawn: no such value on the axis", c.X, v)
+				}
+			}
+		}
+	}
+	for _, y := range c.Line {
+		numbers(y)
+	}
+
 	switch c.Type {
+	case ChartTreemap:
+		numbers(c.Y[0])
+		if n := distinct(c.X); n > 100 {
+			say("%d boxes: small ones become unreadable; keep the largest in SQL and sum the rest as 'other'", n)
+		}
+		if bad := firstNot(vals(c.Y[0]), notNegative); bad != "" {
+			say("negative size %s: a treemap cannot show it; use a bar", bad)
+		}
+		if c.Color != "" && distinct(c.Color) > maxColors {
+			say("color %s has %d values; past 32 they share one grey", c.Color, distinct(c.Color))
+		}
+	case ChartGauge:
+		if len(rows) > 1 {
+			say("%d rows, but only the first is shown: aggregate to one row", len(rows))
+		}
+		numbers(c.Y[0])
+		end := 100.0
+		if c.Value != "" {
+			numbers(c.Value)
+			end, _ = strconv.ParseFloat(vals(c.Value)[0], 64)
+		}
+		if v, err := strconv.ParseFloat(vals(c.Y[0])[0], 64); err == nil && (v < 0 || v > end) {
+			say("%s %v is outside the scale 0 to %v: name a column with the end of the scale as value", c.Y[0], v, end)
+		}
+	case ChartGraph:
+		if c.Value != "" {
+			numbers(c.Value)
+		}
+		nodes := map[string]bool{}
+		for _, v := range slices.Concat(vals(c.X), vals(c.Y[0])) {
+			nodes[v] = true
+		}
+		if len(nodes) > 60 {
+			say("%d nodes: a tangle; filter to the strongest connections", len(nodes))
+		}
+	case ChartCandlestick:
+		for _, y := range c.Y {
+			numbers(y)
+		}
+		if n := distinct(c.X); n < len(rows) {
+			say("x %s repeats (%d rows, %d distinct): GROUP BY %s", c.X, len(rows), n, c.X)
+		}
+		if x := vals(c.X); allOf(x, isTime) && !slices.IsSortedFunc(x, strings.Compare) {
+			say("x %s is not in order: ORDER BY %s", c.X, c.X)
+		}
+		o, h, l, cl := vals(c.Y[0]), vals(c.Y[1]), vals(c.Y[2]), vals(c.Y[3])
+		for i := range o {
+			var v [4]float64
+			ok := true
+			for k, s := range []string{o[i], h[i], l[i], cl[i]} {
+				f, err := strconv.ParseFloat(s, 64)
+				v[k], ok = f, ok && err == nil
+			}
+			if ok && (v[1] < max(v[0], v[3]) || v[2] > min(v[0], v[3])) {
+				say("at %s the high is not the highest or the low not the lowest: y takes the columns in the order open, high, low, close", vals(c.X)[i])
+				break
+			}
+		}
 	case ChartStat, ChartKV:
 		if len(rows) > 1 {
 			say("%d rows, but only the first is shown: aggregate to one row", len(rows))
@@ -119,7 +192,7 @@ func Advice(c Chart, columns []string, rows [][]any) []string {
 		if n := distinct(c.X); n > 8 {
 			say("%d slices; past 8 small ones vanish: keep the top 7 and sum the rest as 'other' in SQL, or use a bar", n)
 		}
-		if bad := firstNot(vals(c.Y[0]), func(s string) bool { f, err := strconv.ParseFloat(s, 64); return err != nil || f >= 0 }); bad != "" {
+		if bad := firstNot(vals(c.Y[0]), notNegative); bad != "" {
 			say("negative size %s: a pie cannot show it; use a bar", bad)
 		}
 	case ChartSankey:
@@ -171,6 +244,12 @@ func isTime(s string) bool { return timeRE.MatchString(s) }
 func isNumber(s string) bool {
 	_, err := strconv.ParseFloat(s, 64)
 	return err == nil
+}
+
+// notNegative leaves text to the check for numbers.
+func notNegative(s string) bool {
+	f, err := strconv.ParseFloat(s, 64)
+	return err != nil || f >= 0
 }
 
 // firstNot is the first non-empty value that fails ok, or "".

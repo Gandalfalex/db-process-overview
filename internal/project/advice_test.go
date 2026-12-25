@@ -32,6 +32,13 @@ func TestAdvice(t *testing.T) {
 		{"histogram few", Chart{Type: ChartHistogram, X: "N"}, []string{"N"}, rows([]any{"1"}, []any{"2"}), "too few"},
 		{"heatmap repeats", Chart{Type: ChartHeatmap, X: "A", Y: []string{"B"}, Value: "N"}, []string{"A", "B", "N"}, rows([]any{"1", "x", "1"}, []any{"1", "x", "2"}), "GROUP BY A, B"},
 		{"calendar days", Chart{Type: ChartCalendar, X: "D", Value: "N"}, []string{"D", "N"}, rows([]any{"2026-01-01 10:00:00", "1"}, []any{"2026-01-01 10:00:00", "2"}), "summed per day"},
+		{"mark off the axis", Chart{Type: ChartBar, X: "S", Y: []string{"N"}, Marks: []Mark{{X: StringList{"z"}}}}, []string{"S", "N"}, rows([]any{"a", "1"}), `"z" is not drawn`},
+		{"mark on times", Chart{Type: ChartBar, X: "S", Y: []string{"N"}, Marks: []Mark{{X: StringList{"2026-01-01 08:30"}}}}, []string{"S", "N"}, rows([]any{"2026-01-01", "1"}), ""},
+		{"gauge scale", Chart{Type: ChartGauge, Y: []string{"N"}}, []string{"N"}, rows([]any{"250"}), "outside the scale 0 to 100"},
+		{"gauge own scale", Chart{Type: ChartGauge, Y: []string{"N"}, Value: "M"}, []string{"N", "M"}, rows([]any{"250", "400"}), ""},
+		{"graph cycle is fine", Chart{Type: ChartGraph, X: "A", Y: []string{"B"}}, []string{"A", "B"}, rows([]any{"x", "y"}, []any{"y", "x"}), ""},
+		{"candlestick order", Chart{Type: ChartCandlestick, X: "D", Y: []string{"O", "H", "L", "C"}}, []string{"D", "O", "H", "L", "C"}, rows([]any{"d", "1", "0", "5", "2"}), "open, high, low, close"},
+		{"treemap negative", Chart{Type: ChartTreemap, X: "S", Y: []string{"N"}}, []string{"S", "N"}, rows([]any{"a", "-1"}), "negative"},
 		{"nulls are fine", Chart{Type: ChartBar, X: "S", Y: []string{"N"}}, []string{"S", "N"}, rows([]any{"a", nil}, []any{"b", "2"}), ""},
 	}
 	for _, tt := range tests {

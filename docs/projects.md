@@ -65,7 +65,9 @@ the results picks another. A query can be pinned to one with
 | `sql` | exactly one SELECT or WITH statement; a trailing `;` is dropped |
 | `params` | the parameters, one per `:bind` in the SQL |
 | `chart` | how the result is shown; see [Charts](charts.md). Default `table` |
-| `x`, `x_end`, `y`, `color`, `value` | the result columns the chart uses; see [Charts](charts.md) |
+| `x`, `x_end`, `y`, `color`, `value`, `line` | the result columns the chart uses; see [Charts](charts.md) |
+| `marks` | lines and bands for limits or outages; see [Marks](charts.md#marks-lines-and-bands) |
+| `range` | date parameters that dragging over the chart sets; see [Range](charts.md#range-picking-a-time-range) |
 | `link` | a column whose values open another query |
 | `datasource` | pin the query to one data source |
 | `max_rows`, `cache` | override the data source's |
@@ -148,6 +150,8 @@ version stays active, and the log says what is wrong. It checks:
 - unknown chart types, chart keys the chart does not use (`value` on a
   bar), several `y` columns where one fits, links to missing queries or
   parameters
+- marks on an axis the chart does not have, a `range` whose parameters no
+  query has
 
 `runbook check` loads every file and reports the same, plus which
 connection variables are set.

@@ -38,6 +38,14 @@ pages:
       - [last-state-share, { query: state-flow, width: 2 }]
       - [step-spread, lead-time-distribution]
       - [steps-per-day]
+  window:
+    title: Pick a time window
+    description: Drag over the bars at the top; everything below then shows only that time.
+    rows:
+      - [starts-per-hour]
+      - [success-rate, { query: orders-by-state, width: 2 }]
+      - [state-graph, lead-time-range]
+      - [orders-in-window]
 
 queries:
   # --- table: one row per order, linked to its steps
@@ -382,3 +390,149 @@ queries:
       WHERE timeean >= TRUNC(SYSDATE) - :days
       GROUP BY TRUNC(timeean)
       ORDER BY day
+
+  # --- The queries below take a time window (t_from, t_to; both optional)
+  # and share the page "window". Dragging over a chart with "range" sets it.
+
+  # --- bar + line, marks and range: the overview the window is picked on
+  starts-per-hour:
+    title: Orders started per hour, with average (bar + line, range)
+    description: Drag over the bars to pick a time window. The line is the average of the last six hours.
+    params:
+      hours: { type: int, default: 48 }
+    chart: bar
+    x: HOUR
+    y: STARTED
+    line: AVG_6H
+    marks:
+      - { y: 8, label: capacity }
+    range: { from: t_from, to: t_to }
+    sql: |
+      SELECT hour, started,
+             ROUND(AVG(started) OVER (ORDER BY hour ROWS BETWEEN 5 PRECEDING AND CURRENT ROW), 1) AS avg_6h
+      FROM (
+        SELECT TRUNC(timeean, 'HH24') AS hour, COUNT(*) AS started
+        FROM transfer_prot
+        WHERE status = 100 AND timeean >= SYSDATE - :hours / 24
+        GROUP BY TRUNC(timeean, 'HH24')
+      )
+      ORDER BY hour
+
+  # --- gauge: one number on a scale, with a band and a line as targets
+  success-rate:
+    title: Orders finished, percent (gauge)
+    params:
+      t_from: { type: datetime, label: from }
+      t_to: { type: datetime, label: to }
+    chart: gauge
+    y: PERCENT
+    marks:
+      - { y: [0, 60], label: too low }
+      - { y: 90, label: target }
+    sql: |
+      WITH o AS (
+        SELECT ref_id, MAX(status) KEEP (DENSE_RANK LAST ORDER BY timeean) AS status
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - 5
+          AND (:t_from IS NULL OR timeean >= :t_from) AND (:t_to IS NULL OR timeean < :t_to)
+        GROUP BY ref_id
+      )
+      SELECT ROUND(100 * SUM(CASE WHEN status = 800 THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1) AS percent,
+             COUNT(*) AS orders
+      FROM o
+
+  # --- treemap + color: many shares at once, grouped
+  orders-by-state:
+    title: Steps by state and duration (treemap)
+    description: A box per state and range of minutes, as large as the number of steps.
+    params:
+      t_from: { type: datetime, label: from }
+      t_to: { type: datetime, label: to }
+    chart: treemap
+    x: DURATION
+    y: STEPS
+    color: NEXT_STATE
+    sql: |
+      SELECT next_state, duration, COUNT(*) AS steps
+      FROM (
+        SELECT next_state,
+               CASE WHEN (timeneu - timeean) * 1440 < 10 THEN 'under 10 min'
+                    WHEN (timeneu - timeean) * 1440 < 20 THEN '10 to 20 min'
+                    WHEN (timeneu - timeean) * 1440 < 30 THEN '20 to 30 min'
+                    ELSE '30 min and more' END AS duration
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - 5
+          AND (:t_from IS NULL OR timeean >= :t_from) AND (:t_to IS NULL OR timeean < :t_to)
+      )
+      GROUP BY next_state, duration
+      ORDER BY next_state, steps DESC
+
+  # --- graph: what follows what; ways back show, unlike in a sankey
+  state-graph:
+    title: Which state follows which (graph)
+    params:
+      t_from: { type: datetime, label: from }
+      t_to: { type: datetime, label: to }
+    chart: graph
+    x: FROM_STATE
+    y: TO_STATE
+    value: ORDERS
+    sql: |
+      WITH s AS (
+        SELECT ref_id, next_state,
+               LAG(next_state) OVER (PARTITION BY ref_id ORDER BY timeean) AS prev_state
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - 5
+          AND (:t_from IS NULL OR timeean >= :t_from) AND (:t_to IS NULL OR timeean < :t_to)
+      )
+      SELECT NVL(prev_state, 'START') AS from_state, next_state AS to_state,
+             COUNT(DISTINCT ref_id) AS orders
+      FROM s
+      GROUP BY NVL(prev_state, 'START'), next_state
+      ORDER BY orders DESC
+
+  # --- candlestick: first, highest, lowest and last value per bucket
+  lead-time-range:
+    title: Step minutes per 6 hours (candlestick)
+    description: From the first to the last step of the six hours, with the longest and shortest as ends.
+    params:
+      t_from: { type: datetime, label: from }
+      t_to: { type: datetime, label: to }
+    chart: candlestick
+    x: BUCKET
+    y: [FIRST_MIN, MAX_MIN, MIN_MIN, LAST_MIN]
+    marks:
+      - { y: 30, label: limit }
+    range: { from: t_from, to: t_to }
+    sql: |
+      SELECT bucket,
+             ROUND(MIN(minutes) KEEP (DENSE_RANK FIRST ORDER BY timeean), 1) AS first_min,
+             ROUND(MAX(minutes), 1) AS max_min,
+             ROUND(MIN(minutes), 1) AS min_min,
+             ROUND(MAX(minutes) KEEP (DENSE_RANK LAST ORDER BY timeean), 1) AS last_min,
+             COUNT(*) AS steps
+      FROM (
+        SELECT TRUNC(timeean) + FLOOR(TO_NUMBER(TO_CHAR(timeean, 'HH24')) / 6) / 4 AS bucket,
+               timeean, (timeneu - timeean) * 1440 AS minutes
+        FROM transfer_prot
+        WHERE timeean >= SYSDATE - 5
+          AND (:t_from IS NULL OR timeean >= :t_from) AND (:t_to IS NULL OR timeean < :t_to)
+      )
+      GROUP BY bucket
+      ORDER BY bucket
+
+  orders-in-window:
+    title: Orders in the window (table)
+    params:
+      t_from: { type: datetime, label: from }
+      t_to: { type: datetime, label: to }
+    chart: table
+    link: { column: REF_ID, query: order-steps, param: order_id }
+    sql: |
+      SELECT ref_id, MIN(timeean) AS started, MAX(timeneu) AS last_change, COUNT(*) AS steps,
+             MAX(next_state) KEEP (DENSE_RANK LAST ORDER BY timeean) AS state
+      FROM transfer_prot
+      WHERE timeean >= SYSDATE - 5
+        AND (:t_from IS NULL OR timeean >= :t_from) AND (:t_to IS NULL OR timeean < :t_to)
+      GROUP BY ref_id
+      ORDER BY started DESC
